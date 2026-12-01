@@ -5,7 +5,7 @@ import type { BacktestCycle, BacktestDataset, BacktestDay, BacktestOptions, Back
 import type { Reason, Side } from '../../shared/model.ts'
 import { RULES } from '../../shared/model.ts'
 import { istTime } from '../time.ts'
-import { DEFAULT_SETTINGS } from '../../shared/settings.ts'
+import { DEFAULT_SETTINGS, pnlClaimLimits } from '../../shared/settings.ts'
 
 export const ENGINE = 'nifty-009-ohlc-v7'
 const round = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100
@@ -39,6 +39,8 @@ export function replay(data: BacktestDataset, config: BacktestOptions): Backtest
     fills: [], cycles: [], equity: [{ at: istTime(data.date, RULES.referenceEnd), netPnl: 0 }], grossPnl: 0, fees: 0, netRealizedPnl: 0, openPnl: 0, markedNetPnl: 0, maxDrawdown: 0 }
   const positions: Partial<Record<Side, Position>> = {}, pending: Partial<Record<Side, 'BREAKOUT' | 'BREAKOUT_SELL' | 'LOWER_CLOSE' | 'UPPER_CLOSE'>> = {}, entries: Record<Side, number> = { CE: 0, PE: 0 }
   const reentryReady: Record<Side, boolean> = { CE: false, PE: false }, lastExitAt: Partial<Record<Side, number>> = {}
+  const claim = pnlClaimLimits(settings)
+  let claimed: 'PROFIT_CLAIM' | 'LOSS_CLAIM' | null = null
   let peak = 0
   function execute(side: Side, reason: Reason | 'BREAKOUT_SELL', market: number, at: number, timing: NonNullable<BacktestDay['fills'][number]['timing']>) {
     const entering = reason === 'BREAKOUT' || reason === 'BREAKOUT_SELL', contract = data.contracts[side], position = positions[side]
@@ -73,6 +75,28 @@ export function replay(data: BacktestDataset, config: BacktestOptions): Backtest
       if (!position!.quantity) { cycle!.exitAt = at; delete positions[side]; lastExitAt[side] = at; reentryReady[side] = false }
     }
   }
+  function triggerClaim(reason: 'PROFIT_CLAIM' | 'LOSS_CLAIM', at: number, prices: Record<Side, number>, timing: NonNullable<BacktestDay['fills'][number]['timing']>) {
+    claimed = reason
+    for (const s of sides) delete pending[s]
+    for (const s of sides) if (positions[s]) execute(s, reason, prices[s], at, timing)
+  }
+  function checkSyncedClaim(at: number, prices: Record<Side, number>, timing: NonNullable<BacktestDay['fills'][number]['timing']>): boolean {
+    if (!claim.enabled || claimed) return !!claimed
+    const open = sides.reduce((sum, s) => {
+      const p = positions[s]
+      return sum + (p ? (p.direction === 'sell' ? -1 : 1) * (prices[s] - p.average) * p.quantity : 0)
+    }, 0)
+    const total = round(result.grossPnl + open)
+    if (claim.profitClaimInr > 0 && total >= claim.profitClaimInr) {
+      triggerClaim('PROFIT_CLAIM', at, prices, timing)
+      return true
+    }
+    if (claim.lossClaimInr > 0 && total <= -claim.lossClaimInr) {
+      triggerClaim('LOSS_CLAIM', at, prices, timing)
+      return true
+    }
+    return false
+  }
   function mark(at: number, prices: Record<Side, number>) {
     result.openPnl = round(sides.reduce((sum, side) => { const p = positions[side]; return sum + (p ? (p.direction === 'sell' ? -1 : 1) * (prices[side] - p.average) * p.quantity : 0) }, 0))
     result.netRealizedPnl = round(result.grossPnl - result.fees); result.markedNetPnl = round(result.netRealizedPnl + result.openPnl)
@@ -87,65 +111,108 @@ export function replay(data: BacktestDataset, config: BacktestOptions): Backtest
     const bars = { CE: ce, PE: pe }
     if (ce.start === cutoff) {
       if (!complete) break
-      for (const side of sides) if (positions[side]) execute(side, 'SESSION_END', bars[side].open, cutoff, 'cutoff-open')
+      if (!claimed) for (const side of sides) if (positions[side]) execute(side, 'SESSION_END', bars[side].open, cutoff, 'cutoff-open')
       mark(cutoff, { CE: ce.open, PE: pe.open }); break
     }
-    for (const side of sides) {
-      const bar = bars[side]
-      if (pending[side]) { execute(side, pending[side]!, bar.open, bar.start, 'next-open'); delete pending[side] }
-      const openingPosition = positions[side]
-      const curDir = openingPosition?.direction ?? (directionOf(settings) === 'sell' ? 'sell' : 'buy')
-      const curSign = curDir === 'sell' ? -1 : 1
-      if (openingPosition && (settings.stopLossPoints ?? 0) > 0 && curSign * (bar.open - referenceStop(reference[side].close, settings, curDir)) <= 0) execute(side, 'STOP_LOSS', bar.open, bar.start, 'gap-open')
-      // Known open-price target fills precede unknown intrabar movement.
-      for (const target of ['TARGET_1', 'TARGET_2'] as const) {
-        const p = positions[side]
-        if (!p || target === 'TARGET_1' && p.firstTarget || target === 'TARGET_2' && !p.firstTarget) continue
-        const tDir = p.direction
-        const tSign = tDir === 'sell' ? -1 : 1
-        const level = targetPrice(settings, target === 'TARGET_1' ? 1 : 2, p.average, tDir)
-        const deadline = targetDeadline(settings, target === 'TARGET_1' ? 1 : 2, p.cycle.entryAt, data.date)
-        if (deadline != null && bar.start >= deadline) execute(side, target, bar.open, bar.start, 'scheduled-open')
-        else if (level != null && tSign * (bar.open - level) >= 0) execute(side, target, bar.open, bar.start, 'gap-open')
+    if (!claimed) {
+      for (const side of sides) {
+        if (pending[side]) { execute(side, pending[side]!, bars[side].open, bars[side].start, 'next-open'); delete pending[side] }
       }
-      const remaining = positions[side]
-      if (remaining && (settings.stopLossPoints ?? 0) > 0) {
-        const rDir = remaining.direction
-        const rSign = rDir === 'sell' ? -1 : 1
-        const stop = referenceStop(reference[side].close, settings, rDir)
-        if (rSign * ((rSign > 0 ? bar.low : bar.high) - stop) <= 0) execute(side, 'STOP_LOSS', stop, bar.end, 'intrabar-unknown')
-      }
-      for (const target of ['TARGET_1', 'TARGET_2'] as const) {
-        const p = positions[side]
-        if (!p || target === 'TARGET_1' && p.firstTarget || target === 'TARGET_2' && !p.firstTarget) continue
-        const tDir = p.direction
-        const tSign = tDir === 'sell' ? -1 : 1
-        const level = targetPrice(settings, target === 'TARGET_1' ? 1 : 2, p.average, tDir)
-        if (level != null && tSign * ((tSign > 0 ? bar.high : bar.low) - level) >= 0) execute(side, target, (tSign > 0 ? Math.max(bar.open, level) : Math.min(bar.open, level)), tSign * (bar.open - level) >= 0 ? bar.start : bar.end, tSign * (bar.open - level) >= 0 ? 'gap-open' : 'intrabar-unknown')
-      }
-      if (bar.end < cutoff && bar.end >= istTime(data.date, RULES.firstSignal)) {
-        if (!positions[side] && entries[side] > 0 && lastExitAt[side] != null && bar.end > lastExitAt[side]!) {
-          if (isBoth) {
-            if (bar.close < reference[side].upper && bar.close > reference[side].lower) reentryReady[side] = true
-          } else {
-            const s = signFor(settings)
-            if (s * (bar.close - (s > 0 ? reference[side].upper : reference[side].lower)) < 0) reentryReady[side] = true
+      checkSyncedClaim(ce.start, { CE: ce.open, PE: pe.open }, 'gap-open')
+    }
+    if (!claimed) {
+      for (const side of sides) {
+        const bar = bars[side]
+        const singleOpen = () => sides.every(s => s === side || !positions[s])
+        const openingPosition = positions[side]
+        const curDir = openingPosition?.direction ?? (directionOf(settings) === 'sell' ? 'sell' : 'buy')
+        const curSign = curDir === 'sell' ? -1 : 1
+        if (openingPosition && (settings.stopLossPoints ?? 0) > 0 && curSign * (bar.open - referenceStop(reference[side].close, settings, curDir)) <= 0) execute(side, 'STOP_LOSS', bar.open, bar.start, 'gap-open')
+        if (positions[side] && checkSyncedClaim(bar.start, { CE: ce.open, PE: pe.open }, 'gap-open')) break
+        // Known open-price target fills precede unknown intrabar movement.
+        for (const target of ['TARGET_1', 'TARGET_2'] as const) {
+          const p = positions[side]
+          if (!p || target === 'TARGET_1' && p.firstTarget || target === 'TARGET_2' && !p.firstTarget) continue
+          const tDir = p.direction
+          const tSign = tDir === 'sell' ? -1 : 1
+          const level = targetPrice(settings, target === 'TARGET_1' ? 1 : 2, p.average, tDir)
+          const deadline = targetDeadline(settings, target === 'TARGET_1' ? 1 : 2, p.cycle.entryAt, data.date)
+          if (deadline != null && bar.start >= deadline) execute(side, target, bar.open, bar.start, 'scheduled-open')
+          else if (level != null && tSign * (bar.open - level) >= 0) execute(side, target, bar.open, bar.start, 'gap-open')
+        }
+        if (claim.enabled && checkSyncedClaim(bar.start, { CE: ce.open, PE: pe.open }, 'gap-open')) break
+        const remaining = positions[side]
+        if (remaining) {
+          const rDir = remaining.direction
+          const rSign = rDir === 'sell' ? -1 : 1
+          const hasRefStop = (settings.stopLossPoints ?? 0) > 0
+          const stop = hasRefStop ? referenceStop(reference[side].close, settings, rDir) : null
+          const lossLevel = claim.enabled && singleOpen() && claim.lossClaimInr > 0
+            ? round(Math.max(0.01, remaining.average + rSign * ((-claim.lossClaimInr - result.grossPnl) / remaining.quantity)))
+            : null
+          const stopTouched = stop != null && rSign * ((rSign > 0 ? bar.low : bar.high) - stop) <= 0
+          const lossTouched = lossLevel != null && rSign * ((rSign > 0 ? bar.low : bar.high) - lossLevel) <= 0
+          if (lossTouched && (!stopTouched || rSign * (lossLevel! - stop!) > 0)) {
+            triggerClaim('LOSS_CLAIM', bar.end, { CE: side === 'CE' ? lossLevel! : ce.close, PE: side === 'PE' ? lossLevel! : pe.close }, 'intrabar-unknown')
+            break
+          }
+          if (stopTouched) execute(side, 'STOP_LOSS', stop!, bar.end, 'intrabar-unknown')
+        }
+        for (const target of ['TARGET_1', 'TARGET_2'] as const) {
+          const p = positions[side]
+          if (!p || target === 'TARGET_1' && p.firstTarget || target === 'TARGET_2' && !p.firstTarget) continue
+          const tDir = p.direction
+          const tSign = tDir === 'sell' ? -1 : 1
+          const level = targetPrice(settings, target === 'TARGET_1' ? 1 : 2, p.average, tDir)
+          const profitLevel = claim.enabled && singleOpen() && claim.profitClaimInr > 0
+            ? round(Math.max(0.01, p.average + tSign * ((claim.profitClaimInr - result.grossPnl) / p.quantity)))
+            : null
+          const profitTouched = profitLevel != null && tSign * ((tSign > 0 ? bar.high : bar.low) - profitLevel) >= 0
+          if (profitTouched && (level == null || tSign * (profitLevel! - level) <= 0)) {
+            triggerClaim('PROFIT_CLAIM', bar.end, { CE: side === 'CE' ? profitLevel! : ce.close, PE: side === 'PE' ? profitLevel! : pe.close }, 'intrabar-unknown')
+            break
+          }
+          if (level != null && tSign * ((tSign > 0 ? bar.high : bar.low) - level) >= 0) execute(side, target, (tSign > 0 ? Math.max(bar.open, level) : Math.min(bar.open, level)), tSign * (bar.open - level) >= 0 ? bar.start : bar.end, tSign * (bar.open - level) >= 0 ? 'gap-open' : 'intrabar-unknown')
+        }
+        if (claimed) break
+        const afterTargets = positions[side]
+        if (afterTargets && claim.enabled && singleOpen() && claim.profitClaimInr > 0) {
+          const tSign = afterTargets.direction === 'sell' ? -1 : 1
+          const profitLevel = round(Math.max(0.01, afterTargets.average + tSign * ((claim.profitClaimInr - result.grossPnl) / afterTargets.quantity)))
+          if (tSign * ((tSign > 0 ? bar.high : bar.low) - profitLevel) >= 0) {
+            triggerClaim('PROFIT_CLAIM', bar.end, { CE: side === 'CE' ? profitLevel : ce.close, PE: side === 'PE' ? profitLevel : pe.close }, 'intrabar-unknown')
+            break
           }
         }
-        if (positions[side]) {
-          const pDir = positions[side]!.direction
-          if (pDir === 'sell' ? bar.close > reference[side].upper : bar.close < reference[side].lower) {
-            pending[side] = pDir === 'sell' ? 'UPPER_CLOSE' : 'LOWER_CLOSE'
-          }
-        } else if (settings.enabledSides.includes(side) && (!settings.maxEntriesPerLeg || entries[side] < settings.maxEntriesPerLeg)) {
-          const ready = entries[side] === 0 || reentryReady[side]
-          if (ready) {
-            if (isBoth) {
-              if (bar.close >= reference[side].upper) pending[side] = 'BREAKOUT'
-              else if (bar.close <= reference[side].lower) pending[side] = 'BREAKOUT_SELL'
-            } else {
-              if (entries[side] === 0 ? isBeyondEntry(bar.close, reference[side], settings, true) : reentryReady[side] && isBeyondEntry(bar.close, reference[side], settings)) {
-                pending[side] = 'BREAKOUT'
+      }
+      if (!claimed && !checkSyncedClaim(ce.end, { CE: ce.close, PE: pe.close }, 'intrabar-unknown')) {
+        for (const side of sides) {
+          const bar = bars[side]
+          if (bar.end < cutoff && bar.end >= istTime(data.date, RULES.firstSignal)) {
+            if (!positions[side] && entries[side] > 0 && lastExitAt[side] != null && bar.end > lastExitAt[side]!) {
+              if (isBoth) {
+                if (bar.close < reference[side].upper && bar.close > reference[side].lower) reentryReady[side] = true
+              } else {
+                const s = signFor(settings)
+                if (s * (bar.close - (s > 0 ? reference[side].upper : reference[side].lower)) < 0) reentryReady[side] = true
+              }
+            }
+            if (positions[side]) {
+              const pDir = positions[side]!.direction
+              if (pDir === 'sell' ? bar.close > reference[side].upper : bar.close < reference[side].lower) {
+                pending[side] = pDir === 'sell' ? 'UPPER_CLOSE' : 'LOWER_CLOSE'
+              }
+            } else if (settings.enabledSides.includes(side) && (!settings.maxEntriesPerLeg || entries[side] < settings.maxEntriesPerLeg)) {
+              const ready = entries[side] === 0 || reentryReady[side]
+              if (ready) {
+                if (isBoth) {
+                  if (bar.close >= reference[side].upper) pending[side] = 'BREAKOUT'
+                  else if (bar.close <= reference[side].lower) pending[side] = 'BREAKOUT_SELL'
+                } else {
+                  if (entries[side] === 0 ? isBeyondEntry(bar.close, reference[side], settings, true) : reentryReady[side] && isBeyondEntry(bar.close, reference[side], settings)) {
+                    pending[side] = 'BREAKOUT'
+                  }
+                }
               }
             }
           }

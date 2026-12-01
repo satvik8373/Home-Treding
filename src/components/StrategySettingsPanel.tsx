@@ -1,10 +1,10 @@
 import { directionOf, strategyName } from '../../shared/strategy'
-import { ArrowUpRight, Crosshair, ShieldCheck, LockKeyhole, Check, Save } from 'lucide-react'
+import { ArrowUpRight, Crosshair, ShieldCheck, Wallet, LockKeyhole, Check, Save } from 'lucide-react'
 import { targetLabel, targetRule } from '../../shared/targets'
 import type { TargetRule } from '../../shared/targets'
 import { useState } from 'react'
 import type { StrategySettings } from '../../shared/settings'
-import { DEFAULT_SETTINGS, sameSettings, validateSettings, productFor } from '../../shared/settings'
+import { DEFAULT_SETTINGS, sameSettings, validateSettings, productFor, pnlClaimLimits } from '../../shared/settings'
 import type { BrokerProduct } from '../../shared/settings'
 import type { useDashboard } from '../hooks/useDashboard'
 
@@ -13,8 +13,17 @@ const numeric = [
   ['entryLots', 'Entry lots', 1, 20, 1], ['target1Lots', 'Lots sold at target 1 · 0 skips T1', 0, 19, 1],
   ['stopLossPoints', 'Reference stop · points below opening close · 0 disables', 0, 2000, 0.05],
   ['maxEntriesPerLeg', 'Max entries per leg/session · 0 unlimited', 0, 100, 1], ['feePerOrderEstimate', 'Estimated charges · ₹ / filled order', 0, 1000, 0.01],
+  ['profitClaimInr', 'Profit claim target · ₹ · 0 disables', 0, 10000000, 1], ['lossClaimInr', 'Loss claim stop · ₹ · 0 disables', 0, 10000000, 1],
 ] as const
 const formOf = (s: StrategySettings) => Object.fromEntries(numeric.map(([key]) => [key, String(s[key] ?? 0)])) as Record<typeof numeric[number][0], string>
+const formatInr = (value: number) => value.toLocaleString('en-IN')
+function claimSummaryText(enabled: boolean, profit: number, loss: number) {
+  if (!enabled) return 'Off (as-is rules)'
+  const parts: string[] = []
+  if (profit > 0) parts.push(`+₹${formatInr(profit)}`)
+  if (loss > 0) parts.push(`−₹${formatInr(loss)}`)
+  return parts.length ? parts.join(' / ') : 'On (set amount)'
+}
 
 export function StrategySettingsPanel({ saved, effective, active, hasSession = active, online, working, action }: {
   saved: StrategySettings; effective: StrategySettings; active: boolean; hasSession?: boolean; online: boolean; working: string; action: ReturnType<typeof useDashboard>['action'];
@@ -23,33 +32,37 @@ export function StrategySettingsPanel({ saved, effective, active, hasSession = a
   const [product, setProduct] = useState<BrokerProduct>(productFor(saved))
   const [rules, setRules] = useState<[TargetRule, TargetRule]>(() => [targetRule(saved, 1), targetRule(saved, 2)])
   const [enabled, setEnabled] = useState<[boolean, boolean]>([saved.target1Enabled !== false, saved.target2Enabled !== false])
+  const [pnlGuard, setPnlGuard] = useState<boolean>(saved.pnlGuardEnabled === true)
   const [normalCutoff, setNormalCutoff] = useState(saved.target1Enabled === false && saved.target2Enabled === false ? DEFAULT_SETTINGS.cutoff : saved.cutoff)
   const [dirty, setDirty] = useState(false), [error, setError] = useState(''), [note, setNote] = useState('')
   const shownEnabled: [boolean, boolean] = dirty ? enabled : [saved.target1Enabled !== false, saved.target2Enabled !== false]
+  const shownPnlGuard = dirty ? pnlGuard : saved.pnlGuardEnabled === true
   const shownRules: [TargetRule, TargetRule] = dirty ? rules : [targetRule(saved, 1), targetRule(saved, 2)]
   const [target2Draft, setTarget2Draft] = useState<string | null>(null)
   const shownForm = dirty ? form : formOf(saved), shownCutoff = dirty ? cutoff : saved.cutoff, shownSides = dirty ? sides : saved.enabledSides
   const shownProduct = dirty ? product : productFor(saved)
   const cutoffMinutes = Number(shownCutoff.slice(0, 2)) * 60 + Number(shownCutoff.slice(3)) - 1
   const lastTargetTime = `${String(Math.floor(cutoffMinutes / 60)).padStart(2, '0')}:${String(cutoffMinutes % 60).padStart(2, '0')}`
-  const modified = dirty && (shownEnabled[0] !== (saved.target1Enabled !== false) || shownEnabled[1] !== (saved.target2Enabled !== false) || shownProduct !== productFor(saved) || JSON.stringify(shownRules) !== JSON.stringify([targetRule(saved, 1), targetRule(saved, 2)]) || numeric.some(([key]) => Number(shownForm[key]) !== saved[key]) || shownCutoff !== saved.cutoff || [...shownSides].sort().join() !== [...saved.enabledSides].sort().join())
-  function edit(change: { enabled?: [boolean, boolean]; product?: BrokerProduct; form?: typeof form; cutoff?: string; sides?: StrategySettings['enabledSides']; rules?: [TargetRule, TargetRule] }) { setEnabled(change.enabled ?? shownEnabled); setProduct(change.product ?? shownProduct); setTarget2Draft(null); setRules(change.rules ?? shownRules); setDirty(true); setForm(change.form ?? shownForm); setCutoff(change.cutoff ?? shownCutoff); setSides(change.sides ?? shownSides); setError(''); setNote('') }
+  const modified = dirty && (shownEnabled[0] !== (saved.target1Enabled !== false) || shownEnabled[1] !== (saved.target2Enabled !== false) || shownPnlGuard !== (saved.pnlGuardEnabled === true) || shownProduct !== productFor(saved) || JSON.stringify(shownRules) !== JSON.stringify([targetRule(saved, 1), targetRule(saved, 2)]) || numeric.some(([key]) => Number(shownForm[key] || 0) !== (saved[key] ?? 0)) || shownCutoff !== saved.cutoff || [...shownSides].sort().join() !== [...saved.enabledSides].sort().join())
+  function edit(change: { enabled?: [boolean, boolean]; pnlGuard?: boolean; product?: BrokerProduct; form?: typeof form; cutoff?: string; sides?: StrategySettings['enabledSides']; rules?: [TargetRule, TargetRule] }) { setEnabled(change.enabled ?? shownEnabled); setPnlGuard(change.pnlGuard ?? shownPnlGuard); setProduct(change.product ?? shownProduct); setTarget2Draft(null); setRules(change.rules ?? shownRules); setDirty(true); setForm(change.form ?? shownForm); setCutoff(change.cutoff ?? shownCutoff); setSides(change.sides ?? shownSides); setError(''); setNote('') }
   const target2Lots = target2Draft ?? (shownForm.entryLots.trim() && shownForm.target1Lots.trim() ? String(Number(shownForm.entryLots) - Number(shownForm.target1Lots)) : '')
   const changed = !sameSettings(saved, effective)
   async function save() {
     setError(''); setNote('')
     try {
-      if (numeric.some(([key]) => !shownForm[key].trim())) throw new Error('Complete every numeric field. Use 0 only where explicitly allowed.')
+      const claimKeys = new Set<typeof numeric[number][0]>(['profitClaimInr', 'lossClaimInr'])
+      if (numeric.some(([key]) => (!claimKeys.has(key) || shownPnlGuard) && !shownForm[key].trim())) throw new Error('Complete every numeric field. Use 0 only where explicitly allowed.')
       if (shownEnabled[0] && shownEnabled[1] && (!target2Lots.trim() || !Number.isInteger(Number(target2Lots)) || Number(target2Lots) < 1 || Number(shownForm.target1Lots) + Number(target2Lots) !== Number(shownForm.entryLots))) throw new Error('Target 1 lots + target 2 lots must equal entry lots, with at least 1 lot remaining for target 2.')
-      const settings = validateSettings({ target1Enabled: shownEnabled[0], target2Enabled: shownEnabled[1], product: shownProduct, direction: saved.direction, target1Points: saved.target1Points, target2Points: saved.target2Points, target1Rule: shownRules[0], target2Rule: shownRules[1], ...Object.fromEntries(numeric.map(([key]) => [key, Number(shownForm[key])])), cutoff: shownCutoff, enabledSides: shownSides })
+      const numericValues = Object.fromEntries(numeric.map(([key]) => [key, Number(shownForm[key].trim() || 0)]))
+      const settings = validateSettings({ target1Enabled: shownEnabled[0], target2Enabled: shownEnabled[1], pnlGuardEnabled: shownPnlGuard, product: shownProduct, direction: saved.direction, target1Points: saved.target1Points, target2Points: saved.target2Points, target1Rule: shownRules[0], target2Rule: shownRules[1], ...numericValues, cutoff: shownCutoff, enabledSides: shownSides })
       const result = await action('/api/strategy/settings', settings, 'save-settings')
       if (result) setNote('Saved. Current session rules are unchanged; new backtests use these settings; the saved day-session keeps its original rules until the next trading day.')
     } catch (error) { setError(error instanceof Error ? error.message : 'Could not save settings.') }
   }
   const disabled = !!working || !online
-  function numberField(key: typeof numeric[number][0], label: string, hint: string, unit?: string) {
+  function numberField(key: typeof numeric[number][0], label: string, hint: string, unit?: string, fieldDisabled = false) {
     const [, , min, max, step] = numeric.find(item => item[0] === key)!
-    return <label className="setting-field"><span>{label}</span><div className="setting-input"><input type="number" min={min} max={max} step={step} value={shownForm[key]} disabled={disabled} onChange={event => edit({ form: { ...shownForm, [key]: event.target.value } })} required />{unit && <span>{unit}</span>}</div><small>{hint}</small></label>
+    return <label className="setting-field"><span>{label}</span><div className="setting-input"><input type="number" min={min} max={max} step={step} value={shownForm[key]} disabled={disabled || fieldDisabled} onChange={event => edit({ form: { ...shownForm, [key]: event.target.value } })} required={!fieldDisabled} />{unit && <span>{unit}</span>}</div><small>{hint}</small></label>
   }
   function changeRule(index: number, rule: TargetRule) {
     edit({ rules: shownRules.map((r, i) => i === index ? rule : r) as [TargetRule, TargetRule] })
@@ -63,6 +76,7 @@ export function StrategySettingsPanel({ saved, effective, active, hasSession = a
   }
   const allocationValid = !shownEnabled[0] || !shownEnabled[1] || Number(shownForm.target1Lots) >= 0 && Number(target2Lots) >= 1 && Number(shownForm.target1Lots) + Number(target2Lots) === Number(shownForm.entryLots)
   const previewSettings = { ...saved, target1Enabled: shownEnabled[0], target2Enabled: shownEnabled[1], target1Rule: shownRules[0], target2Rule: shownRules[1] }
+  const effectiveClaim = pnlClaimLimits(effective)
   return <section className="strategy-settings" aria-labelledby="strategy-settings-title">
     <header className="settings-heading"><div><span className="settings-kicker">{strategyName(saved).toUpperCase()} / CONFIGURATION</span><h2 id="strategy-settings-title">Strategy settings</h2><p>Set your entries, target exits and protection in one place.</p></div><span className="settings-status"><LockKeyhole size={13} />Applies next trading day</span></header>
     <form onSubmit={event => { event.preventDefault(); void save() }}>
@@ -98,14 +112,40 @@ export function StrategySettingsPanel({ saved, effective, active, hasSession = a
             <label className="setting-field"><span>Square-off time</span><div className="setting-input"><input type="time" min="09:30" max="15:25" step="300" value={shownCutoff} disabled={disabled} onChange={event => edit({ cutoff: event.target.value })} required /><span>IST</span></div><small>Close remaining positions and stop new entries.</small></label>
           </div>
         </section>
+        <section className="settings-section" aria-labelledby="pnl-claim-settings-title">
+          <div className="settings-section-heading">
+            <span className="settings-section-icon"><Wallet size={18} /></span>
+            <div>
+              <h3 id="pnl-claim-settings-title">Profit &amp; Loss Claim</h3>
+              <p>Close all positions immediately and stop trading once daily P&amp;L reaches your limit.</p>
+            </div>
+            <label className="settings-switch">
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label="Enable Profit and Loss Claim protection"
+                checked={shownPnlGuard}
+                disabled={disabled}
+                onChange={event => edit({ pnlGuard: event.target.checked })}
+              />
+              <span className="settings-switch-track" aria-hidden="true" />
+              <span className="settings-switch-text">{shownPnlGuard ? 'On' : 'Off'}</span>
+            </label>
+          </div>
+          <div className={`settings-field-grid${shownPnlGuard ? '' : ' is-disabled'}`}>
+            {numberField('profitClaimInr', 'Profit claim', 'At or above +₹ session P&L: exit all open trades now, skip targets, and stop strategy (0 disables).', '₹', !shownPnlGuard)}
+            {numberField('lossClaimInr', 'Loss claim', 'At or below −₹ session P&L: exit all open trades now, skip targets, and stop strategy (0 disables).', '₹', !shownPnlGuard)}
+          </div>
+          <p className="settings-footnote">When toggle is Off, existing entry, target, stop and candle-close rules run untouched. When On, reaching either combined realized + open P&amp;L threshold exits all positions at once and stops the strategy for the day.</p>
+        </section>
       </div>
       <aside className="settings-overview" aria-label="Configuration preview">
         <div className="settings-summary"><span className="settings-kicker">ORDER ALLOCATION</span><div className="settings-total">{shownForm.entryLots || '—'}<span>lots per leg</span></div><div className="settings-allocation"><div><span>Target 1</span><strong>{shownForm.target1Lots || '—'} <small>lots</small></strong></div><div><span>Target 2</span><strong>{target2Lots || '—'} <small>lots</small></strong></div></div>
           {!allocationValid && <p className="settings-allocation-error" role="status">Target lots must equal entry lots, with at least 1 lot for T2.</p>}
-          <dl className="settings-preview"><div><dt>Broker product</dt><dd>{shownProduct === 'MIS' ? 'Day Trade (MIS)' : 'Carry Forward (NRML)'}</dd></div><div><dt>Enabled legs</dt><dd>{shownSides.length ? shownSides.join(' + ') : 'None selected'}</dd></div><div><dt>T1 trigger</dt><dd>{Number(shownForm.target1Lots) === 0 ? 'Skipped' : targetLabel(previewSettings, 1)}</dd></div><div><dt>T2 trigger</dt><dd>{targetLabel(previewSettings, 2)}</dd></div><div><dt>Square-off</dt><dd>{shownCutoff || '—'} IST</dd></div></dl>
+          <dl className="settings-preview"><div><dt>Broker product</dt><dd>{shownProduct === 'MIS' ? 'Day Trade (MIS)' : 'Carry Forward (NRML)'}</dd></div><div><dt>Enabled legs</dt><dd>{shownSides.length ? shownSides.join(' + ') : 'None selected'}</dd></div><div><dt>T1 trigger</dt><dd>{Number(shownForm.target1Lots) === 0 ? 'Skipped' : targetLabel(previewSettings, 1)}</dd></div><div><dt>T2 trigger</dt><dd>{targetLabel(previewSettings, 2)}</dd></div><div><dt>P&amp;L Claim</dt><dd>{claimSummaryText(shownPnlGuard, Number(shownForm.profitClaimInr || 0), Number(shownForm.lossClaimInr || 0))}</dd></div><div><dt>Square-off</dt><dd>{shownCutoff || '—'} IST</dd></div></dl>
         </div>
         <div className="settings-session-note"><LockKeyhole size={15} /><div><strong>{hasSession ? 'Your session keeps its rules' : 'Save now, start when ready'}</strong><p>{hasSession ? 'Saving prepares the next trading day. Today’s reference, positions and targets stay locked.' : 'Saving settings does not start trading. New backtests use your saved configuration.'}</p></div></div>
-        {hasSession && <details className="settings-snapshot"><summary>View current session rules{changed && <span>Different from saved</span>}</summary><dl><div><dt>Broker product</dt><dd>{productFor(effective)}</dd></div><div><dt>Entry</dt><dd>{effective.entryLots} lots</dd></div><div><dt>T1</dt><dd>{effective.target1Lots ? targetLabel(effective, 1) : 'Skipped'}</dd></div><div><dt>T2</dt><dd>{targetLabel(effective, 2)}</dd></div><div><dt>Square-off</dt><dd>{effective.cutoff} IST</dd></div></dl></details>}
+        {hasSession && <details className="settings-snapshot"><summary>View current session rules{changed && <span>Different from saved</span>}</summary><dl><div><dt>Broker product</dt><dd>{productFor(effective)}</dd></div><div><dt>Entry</dt><dd>{effective.entryLots} lots</dd></div><div><dt>T1</dt><dd>{effective.target1Lots ? targetLabel(effective, 1) : 'Skipped'}</dd></div><div><dt>T2</dt><dd>{targetLabel(effective, 2)}</dd></div><div><dt>P&amp;L Claim</dt><dd>{claimSummaryText(effectiveClaim.enabled, effectiveClaim.profitClaimInr, effectiveClaim.lossClaimInr)}</dd></div><div><dt>Square-off</dt><dd>{effective.cutoff} IST</dd></div></dl></details>}
       </aside></div>
       <div className="settings-savebar"><div className="settings-save-status">{!online ? <><span>Engine offline</span><small>Reconnect to save settings.</small></> : <><span>{modified ? 'Unsaved changes' : <><Check size={14} />Settings saved</>}</span><small>Applies next trading day · available immediately to new backtests</small></>}</div><div className="settings-save-actions"><button type="button" className="button secondary" disabled={!modified || !!working} onClick={() => { setDirty(false); setTarget2Draft(null); setError(''); setNote('') }}>Discard changes</button><button className="button primary" disabled={disabled || !modified}><Save size={14} />{working === 'save-settings' ? 'Saving…' : 'Save settings'}</button></div>{(error || note) && <p className={error ? 'settings-feedback settings-feedback-error' : 'settings-feedback'} role={error ? 'alert' : 'status'}>{error || note}</p>}</div>
     </form>

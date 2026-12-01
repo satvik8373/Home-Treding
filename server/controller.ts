@@ -1,4 +1,4 @@
-import { directionOf, signFor, isBeyondEntry } from '../shared/strategy.ts'
+import { directionOf, signFor, isBeyondEntry, sessionTotalPnl } from '../shared/strategy.ts'
 import type { StrategyDirection } from '../shared/strategy.ts'
 import { randomUUID } from 'node:crypto'
 import type { Activity, AppState, BrokerConnection, Candle, Mark, Mode, OrderAudit, OrderIntent, Reason, Side, TradingSession } from '../shared/model.ts'
@@ -9,7 +9,7 @@ import { applyFill, candleSignal, levels, observeReentry, orderQuantity, priceEx
 import { completedBoundary, isTradingDay, istDate, istTime } from './time.ts'
 import type { Store } from './store.ts'
 import type { MarketFeed } from './feed.ts'
-import { DEFAULT_SETTINGS, SELL_DEFAULT_SETTINGS, BOTH_DEFAULT_SETTINGS, sameSettings, settingsFor, validateSettings, productFor } from '../shared/settings.ts'
+import { DEFAULT_SETTINGS, SELL_DEFAULT_SETTINGS, BOTH_DEFAULT_SETTINGS, sameSettings, settingsFor, validateSettings, productFor, pnlClaimLimits } from '../shared/settings.ts'
 import type { StrategySettings } from '../shared/settings.ts'
 import { rejectionSummary, matchesPositionRow, isNiftyDerivativePosition } from './orderIdentity.ts'
 
@@ -84,16 +84,20 @@ export class Controller {
       if (previous && (mark.receivedAt < previous.receivedAt
         || mark.exchangeAt != null && previous.exchangeAt != null && mark.exchangeAt < previous.exchangeAt)) return
       this.marks[mark.token] = mark
-      // Preserve a protective stop or target touch even if the next price arrives while another
-      // broker request is in flight. Entry decisions still require candles.
+      // Preserve a protective stop, P&L claim, or target touch even if the next price arrives while
+      // another broker request is in flight. Entry decisions still require candles.
       if (this.session?.status === 'running' || this.session?.status === 'blocked' && hasExposure(this.session)) {
-        for (const side of SIDES) {
-          const leg = this.session.legs[side]
-          if (leg?.contract.token === mark.token) {
-            const exit = priceExitSignal(leg, mark.price, settingsFor(this.session), this.now())
-            if (exit && (!leg.exitReason || exit === 'STOP_LOSS' && ['TARGET_1', 'TARGET_2'].includes(leg.exitReason))) {
-              leg.exitReason = exit; this.save()
-              if (this.busy || this.pumpTask) this.repumpPending = true
+        if (this.checkPnlClaim(this.session)) {
+          if (this.busy || this.pumpTask) this.repumpPending = true
+        } else {
+          for (const side of SIDES) {
+            const leg = this.session.legs[side]
+            if (leg?.contract.token === mark.token) {
+              const exit = priceExitSignal(leg, mark.price, settingsFor(this.session), this.now())
+              if (exit && (!leg.exitReason || exit === 'STOP_LOSS' && ['TARGET_1', 'TARGET_2'].includes(leg.exitReason))) {
+                leg.exitReason = exit; this.save()
+                if (this.busy || this.pumpTask) this.repumpPending = true
+              }
             }
           }
         }
@@ -339,6 +343,13 @@ export class Controller {
           message: '', atm: null, expiry: null, legs: {}, pending: null, pnlVerified: true, trades: [], activity: [], settings: structuredClone(preferences) }
       }
       if (directionOf(this.session?.settings) !== direction) throw new Error('Saved strategy direction mismatch. Reconcile before starting.')
+      if (this.session?.claimTriggered) {
+        throw new Error(
+          this.session.claimTriggered === 'PROFIT_CLAIM'
+            ? 'Profit Claim already closed today’s session. Strategy stays stopped until the next trading day.'
+            : 'Loss Claim already closed today’s session. Strategy stays stopped until the next trading day.',
+        )
+      }
       if (hasExposure(this.session)) throw new Error('This mode has saved exposure that needs reconciliation before starting.')
       if (mode === 'live' && !this.session!.pnlVerified) throw new Error('This day-session has unverified quantity accounting. Automatic entries remain blocked; review the broker ledger before resuming. Position reconciliation alone does not verify historical P&L.')
       this.session!.settings ??= structuredClone(settingsFor(this.session))
@@ -453,7 +464,7 @@ export class Controller {
     const session = this.session!, leg = session.legs[side]!
     if (session.pending || this.now() < (this.backoff[side] ?? 0)) return
     const buy = reason === 'BREAKOUT'
-    if (buy && (this.stopRequested || session.status !== 'running' || !session.pnlVerified
+    if (buy && (this.stopRequested || session.claimTriggered || session.status !== 'running' || !session.pnlVerified
       || !settingsFor(session).enabledSides.includes(side) || this.now() >= istTime(session.date, settingsFor(session).cutoff))) return
     const quantity = orderQuantity(leg, reason, settingsFor(session))
     if (quantity <= 0) return
@@ -469,7 +480,7 @@ export class Controller {
       mark = this.fresh(side)
     }
     // Stop can arrive while broker position verification is in flight.
-    if (buy && (this.stopRequested || this.now() >= istTime(session.date, settingsFor(session).cutoff))) return
+    if (buy && (this.stopRequested || session.claimTriggered || this.now() >= istTime(session.date, settingsFor(session).cutoff))) return
     if (buy && !mark && hadMarkBeforePositions) {
       await this.loadQuotes([side])
       mark = this.fresh(side)
@@ -481,7 +492,7 @@ export class Controller {
       this.note(`${side} entry waiting: ${this.quoteIssues[side] ?? 'no fresh official market price'}. Retrying for up to 90 seconds after the signal candle.`, this.quoteIssues[side] ? 'error' : 'info'); return
     }
     // Quote/position reads may finish after Stop, cutoff, logout or signal expiry.
-    if (buy && (!this.connected() || this.stopRequested || session !== this.session || session.status !== 'running'
+    if (buy && (!this.connected() || this.stopRequested || session.claimTriggered || session !== this.session || session.status !== 'running'
       || this.now() >= istTime(session.date, settingsFor(session).cutoff)
       || leg.pendingBreakout && this.now() - leg.pendingBreakout.candle.end > 90_000)) return
     mark = this.fresh(side)
@@ -498,7 +509,7 @@ export class Controller {
       if (!mark) { this.note(`${side} paper exit is waiting for a verified market price.`); return }
       applyFill(session, intent, { orderId: `PAPER-${intent.id}`, quantity, average: mark.price, status: 'COMPLETE' }, this.now())
       if (buy) leg.pendingBreakout = null
-      if (buy || !leg.position || reason === 'TARGET_1' && leg.position.target1Remaining === 0 && leg.exitReason === 'TARGET_1') leg.exitReason = null
+      if (buy || !leg.position || reason === 'TARGET_1' && leg.position.target1Remaining === 0 && leg.exitReason === 'TARGET_1') leg.exitReason = session.claimTriggered ?? null
       this.audit(intent, { orderId: `PAPER-${intent.id}`, status: 'simulated', filled: quantity, average: mark.price, detail: 'Simulated fill from a fresh market price. No broker order or cash debit.' })
       this.note(`${side} ${intent.transaction}: ${quantity} units at ₹${mark.price.toFixed(2)} · ${reason}`); return
     }
@@ -539,7 +550,7 @@ export class Controller {
         const postQuantity = targetLeg.position?.quantity ?? 0
         if (fill.quantity > 0) this.recentFills[intent.side] = { at: this.now(), preQuantity, postQuantity }
         if (intent.reason === 'BREAKOUT' || !targetLeg.position || intent.reason === 'TARGET_1' && targetLeg.position.target1Remaining === 0 && targetLeg.exitReason === 'TARGET_1') {
-          targetLeg.exitReason = null
+          targetLeg.exitReason = session.claimTriggered && targetLeg.position ? session.claimTriggered : null
         }
       }
       this.audit(intent, { status: fill.quantity === intent.quantity ? 'filled' : fill.quantity > 0 ? 'partial-terminal' : String(fill.status).toUpperCase() === 'REJECTED' ? 'rejected' : 'cancelled',
@@ -554,6 +565,43 @@ export class Controller {
       this.audit(intent, { status: 'cancel-requested', detail: 'Cancellation requested; terminal broker status is still required.' })
       await this.broker.cancel(intent.orderId)
       this.note('Pending order cancellation requested. Waiting for a terminal broker status.')
+    }
+  }
+  private checkPnlClaim(session: TradingSession | null): 'PROFIT_CLAIM' | 'LOSS_CLAIM' | null {
+    if (!session) return null
+    if (session.claimTriggered) return session.claimTriggered
+    const limits = pnlClaimLimits(settingsFor(session))
+    if (!limits.enabled) return null
+    const total = sessionTotalPnl(session, this.marks, this.now(), 5000)
+    if (total == null) return null
+    const hit: 'PROFIT_CLAIM' | 'LOSS_CLAIM' | null =
+      limits.profitClaimInr > 0 && total >= limits.profitClaimInr
+        ? 'PROFIT_CLAIM'
+        : limits.lossClaimInr > 0 && total <= -limits.lossClaimInr
+          ? 'LOSS_CLAIM'
+          : null
+    if (!hit) return null
+    session.claimTriggered = hit
+    session.claimPnl = total
+    session.claimAt = this.now()
+    for (const side of SIDES) {
+      const leg = session.legs[side]
+      if (!leg) continue
+      leg.pendingBreakout = null
+      leg.pendingDirection = null
+      if (leg.position) leg.exitReason = hit
+    }
+    this.save()
+    return hit
+  }
+  private finishStopped(session: TradingSession): void {
+    session.status = 'stopped'
+    if (session.claimTriggered) {
+      const label = session.claimTriggered === 'PROFIT_CLAIM' ? 'Profit Claim' : 'Loss Claim'
+      const amount = session.claimPnl != null ? ` (₹${session.claimPnl.toFixed(2)})` : ''
+      this.note(`${label} reached${amount}. All positions closed and strategy stopped.`)
+    } else {
+      this.note('Session stopped. Both strategy legs are flat.')
     }
   }
   async pump(): Promise<void> {
@@ -575,18 +623,22 @@ export class Controller {
       try {
         if (!this.connected()) throw new Error('Broker session unavailable. Reconnect the same account to continue monitoring.')
         const now = this.now()
-        if (istDate(now) !== session.date || now >= istTime(session.date, settingsFor(session).cutoff) || this.stopRequested) session.status = 'stopping'
+        if (istDate(now) !== session.date || now >= istTime(session.date, settingsFor(session).cutoff) || this.stopRequested || session.claimTriggered) session.status = 'stopping'
         if (session.pending) {
           if (now - this.lastPendingAttempt >= 250) await this.resolvePending()
           return
         }
+        if (session.status === 'running' && this.checkPnlClaim(session)) {
+          session.status = 'stopping'
+          this.stopRequested = true
+        }
         if (session.status === 'stopping') {
           this.refreshQuotes()
           for (const side of SIDES) if (session.legs[side]?.position) {
-            await this.submit(side, this.stopRequested ? 'MANUAL_STOP' : 'SESSION_END')
+            await this.submit(side, session.claimTriggered ?? (this.stopRequested ? 'MANUAL_STOP' : 'SESSION_END'))
             if (session.pending) return
           }
-          if (!hasExposure(session)) { session.status = 'stopped'; this.note('Session stopped. Both strategy legs are flat.') }
+          if (!hasExposure(session)) this.finishStopped(session)
           return
         }
         if (session.status === 'armed' && now >= istTime(session.date, RULES.referenceEnd)) {
@@ -606,6 +658,15 @@ export class Controller {
         if (session.status !== 'running') return
         this.refreshQuotes()
         if (now - this.lastPositionCheck >= 15_000) await this.checkPositions()
+        if (this.checkPnlClaim(session)) {
+          session.status = 'stopping'; this.stopRequested = true
+          for (const side of SIDES) if (session.legs[side]?.position) {
+            await this.submit(side, session.claimTriggered!)
+            if (session.pending) return
+          }
+          if (!hasExposure(session)) this.finishStopped(session)
+          return
+        }
         // Targets act on fresh prices. Never infer an executable fill from a past candle high.
         for (const side of SIDES) {
           const leg = session.legs[side]!, mark = this.fresh(side)
@@ -615,6 +676,15 @@ export class Controller {
             leg.exitReason = reason; this.save(); await this.submit(side, reason)
             if (session.pending) return
             if (leg.position && reason === 'TARGET_1' && leg.position.target1Remaining === 0 && leg.exitReason === reason) leg.exitReason = null
+            if (this.checkPnlClaim(session)) {
+              session.status = 'stopping'; this.stopRequested = true
+              for (const s of SIDES) if (session.legs[s]?.position) {
+                await this.submit(s, session.claimTriggered!)
+                if (session.pending) return
+              }
+              if (!hasExposure(session)) this.finishStopped(session)
+              return
+            }
           }
           if (!leg.position && leg.pendingBreakout) {
             if (this.now() - leg.pendingBreakout.candle.end > 90_000) {
@@ -703,7 +773,7 @@ export class Controller {
       }
       if (!fetched.length) return
       await this.exclusive(async () => {
-        if (this.session !== session || session.status !== 'running' || session.pending || this.stopRequested
+        if (this.session !== session || session.status !== 'running' || session.pending || this.stopRequested || session.claimTriggered
           || this.now() >= istTime(session.date, settingsFor(session).cutoff)) return
         const actions: Array<{ side: Side; signal: 'BREAKOUT' | 'LOWER_CLOSE' | 'UPPER_CLOSE' }> = []
         for (const { side, bars } of fetched) {
@@ -742,7 +812,7 @@ export class Controller {
         // so one live pending acknowledgement never starves the other leg's signal.
         actions.sort((a, b) => Number(a.signal === 'BREAKOUT') - Number(b.signal === 'BREAKOUT'))
         for (const { side, signal } of actions) {
-          if (session.pending || this.stopRequested || session !== this.session || session.status !== 'running'
+          if (session.pending || this.stopRequested || session.claimTriggered || session !== this.session || session.status !== 'running'
             || this.now() >= istTime(session.date, settingsFor(session).cutoff)) break
           await this.submit(side, signal)
         }

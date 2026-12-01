@@ -11,6 +11,9 @@ export interface StrategySettings {
   target1Rule?: TargetRule; target2Rule?: TargetRule;
   target1Enabled?: boolean; target2Enabled?: boolean;
   stopLossPoints?: number;
+  pnlGuardEnabled?: boolean;
+  profitClaimInr?: number;
+  lossClaimInr?: number;
   enabledSides: Side[]; feePerOrderEstimate: number;
 }
 export type BrokerProduct = 'MIS' | 'NRML'
@@ -24,7 +27,7 @@ export const LEGACY_SETTINGS: StrategySettings = { ...DEFAULT_SETTINGS, cutoff: 
 export function validateSettings(input: unknown): StrategySettings {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Strategy settings must be an object.')
   const body = input as Record<string, unknown>
-  for (const key of ['target1Enabled', 'target2Enabled']) if (body[key] !== undefined && typeof body[key] !== 'boolean') throw new Error(`${key} must be enabled or disabled.`)
+  for (const key of ['target1Enabled', 'target2Enabled', 'pnlGuardEnabled']) if (body[key] !== undefined && typeof body[key] !== 'boolean') throw new Error(`${key} must be enabled or disabled.`)
   const bothTargets = body.target1Enabled !== false && body.target2Enabled !== false
   if (body.product !== undefined && body.product !== 'MIS' && body.product !== 'NRML') throw new Error('Choose Day Trade (MIS) or Carry Forward (NRML) for NIFTY options.')
   if (body.direction !== undefined && !['buy', 'sell', 'both'].includes(String(body.direction))) throw new Error('Choose the Buy, Sell, or Both strategy.')
@@ -57,15 +60,28 @@ export function validateSettings(input: unknown): StrategySettings {
   const target1Rule = rule('target1Rule'), target2Rule = rule('target2Rule')
   const one = target1Rule ?? { kind: 'points', value: target1Points }, two = target2Rule ?? { kind: 'points', value: target2Points }
   if (bothTargets && target1Lots > 0 && one.kind === two.kind && ('time' in one && 'time' in two ? two.time <= one.time : 'value' in one && 'value' in two && two.value <= one.value)) throw new Error('For the same target type, target 2 must be above/later than target 1.')
-  return { ...(body.target1Enabled !== undefined ? { target1Enabled: body.target1Enabled as boolean } : {}), ...(body.target2Enabled !== undefined ? { target2Enabled: body.target2Enabled as boolean } : {}), ...(body.product !== undefined ? { product: body.product as BrokerProduct } : {}), ...(body.direction === 'sell' ? { direction: 'sell' as const } : body.direction === 'both' ? { direction: 'both' as const } : {}), ...(target1Rule ? { target1Rule } : {}), ...(target2Rule ? { target2Rule } : {}), breakoutPercent: number('breakoutPercent', 0.01, 10), exitPercent: number('exitPercent', 0.01, 10), entryLots, target1Lots, target1Points, target2Points, stopLossPoints: body.stopLossPoints === undefined ? 0 : number('stopLossPoints', 0, 2000),
+  const pnlGuardEnabled = body.pnlGuardEnabled === undefined ? undefined : body.pnlGuardEnabled as boolean
+  const profitClaimInr = body.profitClaimInr === undefined ? undefined : number('profitClaimInr', 0, 10_000_000)
+  const lossClaimInr = body.lossClaimInr === undefined ? undefined : number('lossClaimInr', 0, 10_000_000)
+  if (pnlGuardEnabled === true && !(profitClaimInr && profitClaimInr > 0) && !(lossClaimInr && lossClaimInr > 0)) {
+    throw new Error('Enter a Profit Claim or Loss Claim amount above 0 when P&L Claim protection is enabled.')
+  }
+  return { ...(body.target1Enabled !== undefined ? { target1Enabled: body.target1Enabled as boolean } : {}), ...(body.target2Enabled !== undefined ? { target2Enabled: body.target2Enabled as boolean } : {}), ...(body.product !== undefined ? { product: body.product as BrokerProduct } : {}), ...(body.direction === 'sell' ? { direction: 'sell' as const } : body.direction === 'both' ? { direction: 'both' as const } : {}), ...(target1Rule ? { target1Rule } : {}), ...(target2Rule ? { target2Rule } : {}), ...(pnlGuardEnabled !== undefined ? { pnlGuardEnabled } : {}), ...(profitClaimInr !== undefined ? { profitClaimInr } : {}), ...(lossClaimInr !== undefined ? { lossClaimInr } : {}), breakoutPercent: number('breakoutPercent', 0.01, 10), exitPercent: number('exitPercent', 0.01, 10), entryLots, target1Lots, target1Points, target2Points, stopLossPoints: body.stopLossPoints === undefined ? 0 : number('stopLossPoints', 0, 2000),
     cutoff: body.cutoff, maxEntriesPerLeg: number('maxEntriesPerLeg', 0, 100, true), enabledSides: [...body.enabledSides].sort() as Side[], feePerOrderEstimate: number('feePerOrderEstimate', 0, 1000) }
+}
+export function pnlClaimLimits(settings?: Pick<StrategySettings, 'pnlGuardEnabled' | 'profitClaimInr' | 'lossClaimInr'> | null) {
+  const enabled = settings?.pnlGuardEnabled === true
+  const profitClaimInr = enabled && (settings?.profitClaimInr ?? 0) > 0 ? settings!.profitClaimInr! : 0
+  const lossClaimInr = enabled && (settings?.lossClaimInr ?? 0) > 0 ? settings!.lossClaimInr! : 0
+  return { enabled: enabled && (profitClaimInr > 0 || lossClaimInr > 0), profitClaimInr, lossClaimInr }
 }
 export function settingsFor(session?: { settings?: StrategySettings } | null): StrategySettings { return session ? session.settings ?? LEGACY_SETTINGS : DEFAULT_SETTINGS }
 export function sameSettings(a: StrategySettings, b: StrategySettings) {
   const canonical = (s: StrategySettings) => {
     const v = validateSettings(s)
-    const { product: _product, ...rest } = v
-    return { target1Enabled: true, target2Enabled: true, target1Rule: targetRule(v, 1), target2Rule: targetRule(v, 2), ...rest, product: productFor(v), target1Points: 0, target2Points: 0 }
+    const { product: _product, pnlGuardEnabled: _pg, profitClaimInr: _pc, lossClaimInr: _lc, ...rest } = v
+    const claim = pnlClaimLimits(v)
+    return { target1Enabled: true, target2Enabled: true, target1Rule: targetRule(v, 1), target2Rule: targetRule(v, 2), ...rest, product: productFor(v), target1Points: 0, target2Points: 0, pnlGuardEnabled: claim.enabled, profitClaimInr: claim.profitClaimInr, lossClaimInr: claim.lossClaimInr }
   }
   return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b))
 }

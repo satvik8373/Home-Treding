@@ -1,7 +1,7 @@
 import { directionOf, strategyName } from '../../shared/strategy';
 import { targetLabel } from '../../shared/targets';
 import { Dialog } from "./Dialog";
-import { DEFAULT_SETTINGS } from '../../shared/settings';
+import { DEFAULT_SETTINGS, pnlClaimLimits } from '../../shared/settings';
 import type { StrategySettings } from '../../shared/settings';
 
 const rules = (settings: StrategySettings) => {
@@ -40,6 +40,18 @@ const rules = (settings: StrategySettings) => {
     [
       "Cutoff",
       `${settings.cutoff} IST: block entries and square off held strategy positions. Stop uses the same exit flow.`,
+    ],
+    [
+      "P&L Claim",
+      (() => {
+        const claim = pnlClaimLimits(settings)
+        if (!claim.enabled) return 'Disabled (toggle Off). Targets, stops, candle exits and re-entries run untouched.'
+        const limits = [
+          claim.profitClaimInr > 0 ? `+₹${claim.profitClaimInr.toLocaleString('en-IN')} profit` : null,
+          claim.lossClaimInr > 0 ? `−₹${claim.lossClaimInr.toLocaleString('en-IN')} loss` : null,
+        ].filter(Boolean).join(' or ')
+        return `Enabled (${limits}): immediately closes all open positions across legs without waiting for targets and stops the strategy for today.`
+      })(),
     ],
   ];
 };

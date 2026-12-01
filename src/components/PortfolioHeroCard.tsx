@@ -52,6 +52,7 @@ export function PortfolioHeroCard({
   const cutoffMinutes = Number(settings.cutoff.slice(0, 2)) * 60 + Number(settings.cutoff.slice(3))
   const inWindow = ![0, 6].includes(local.getUTCDay()) && minutes >= 540 && minutes < cutoffMinutes
   const resumeDay = session?.date === local.toISOString().slice(0, 10) && session.mode === shownMode
+  const claimedStop = resumeDay ? session?.claimTriggered : undefined
 
   const isPositive = total != null && total > 0
   const isNegative = total != null && total < 0
@@ -151,7 +152,7 @@ export function PortfolioHeroCard({
           ) : (
             <button
               className="hero-action-btn btn-primary"
-              disabled={!online || !connected || !!working || !inWindow || (shownMode === 'live' && (!liveAck || !liveAvailable))}
+              disabled={!online || !connected || !!working || !inWindow || !!claimedStop || (shownMode === 'live' && (!liveAck || !liveAvailable))}
               aria-describedby="strategy-control-hint"
               onClick={() =>
                 void action(
@@ -194,6 +195,8 @@ export function PortfolioHeroCard({
               ? 'Request in progress. Waiting for engine confirmation.'
               : shownMode === 'live' && !liveAvailable
               ? liveReason || 'Live execution is unavailable on this engine.'
+              : claimedStop
+              ? `${claimedStop === 'PROFIT_CLAIM' ? 'Profit Claim' : 'Loss Claim'} closed today’s session. Strategy stays stopped until tomorrow.`
               : !inWindow && !locked
               ? `Start window: weekdays 09:00–${settings.cutoff} IST.`
               : locked

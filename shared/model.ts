@@ -16,6 +16,8 @@ export type Reason =
   | "LOWER_CLOSE"
   | "UPPER_CLOSE"
   | "STOP_LOSS"
+  | "PROFIT_CLAIM"
+  | "LOSS_CLAIM"
   | "MANUAL_STOP"
   | "SESSION_END";
 export interface Candle {
@@ -128,6 +130,9 @@ export interface TradingSession {
   legs: Partial<Record<Side, Leg>>;
   pending: OrderIntent | null;
   pnlVerified: boolean;
+  claimTriggered?: 'PROFIT_CLAIM' | 'LOSS_CLAIM';
+  claimPnl?: number;
+  claimAt?: number;
   trades: Trade[];
   activity: Activity[];
 }

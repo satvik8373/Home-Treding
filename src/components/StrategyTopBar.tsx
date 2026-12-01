@@ -1,8 +1,8 @@
-import { BookOpen, Check, Layers, Clock, Target } from 'lucide-react'
+import { BookOpen, Check, Clock, Target } from 'lucide-react'
 import type { StrategyDirection } from '../../shared/strategy'
-import { directionOf, strategyName } from '../../shared/strategy'
+import { directionOf } from '../../shared/strategy'
 import { targetLabel } from '../../shared/targets'
-import { productFor } from '../../shared/settings'
+import { productFor, pnlClaimLimits } from '../../shared/settings'
 import type { StrategySettings } from '../../shared/settings'
 import type { TradingSession } from '../../shared/model'
 
@@ -77,6 +77,19 @@ export function StrategyTopBar({
           <Target size={11} />
           <strong>Targets</strong> {settings.target1Lots ? targetLabel(settings, 1) : 'T1 Skip'} / {targetLabel(settings, 2)}
         </span>
+        {(() => {
+          const claim = pnlClaimLimits(settings)
+          if (!claim.enabled) return null
+          const label = [
+            claim.profitClaimInr > 0 ? `+₹${claim.profitClaimInr.toLocaleString('en-IN')}` : null,
+            claim.lossClaimInr > 0 ? `−₹${claim.lossClaimInr.toLocaleString('en-IN')}` : null,
+          ].filter(Boolean).join(' / ')
+          return (
+            <span className="focus-chip" title="Session P&L Claim auto-stop protection">
+              <strong>Claim</strong> {label}
+            </span>
+          )
+        })()}
         {onRules && (
           <button
             type="button"

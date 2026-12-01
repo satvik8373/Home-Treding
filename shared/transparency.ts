@@ -36,7 +36,7 @@ export function explainLeg(session: TradingSession | null, side: Side, marks: Re
   const fresh = freshMark(mark, now), enabled = settings.enabledSides.includes(side)
   const cutoff = session ? Date.parse(`${session.date}T${settings.cutoff}:00+05:30`) : null
   const quota = !settings.maxEntriesPerLeg || (leg?.entries ?? 0) < settings.maxEntriesPerLeg
-  const headline = !session ? 'Start a session to lock the original ATM contracts.' : session.pending ? 'Waiting for broker confirmation. No new entry can be submitted.'
+  const headline = !session ? 'Start a session to lock the original ATM contracts.' : session.claimTriggered ? `${session.claimTriggered === 'PROFIT_CLAIM' ? 'Profit Claim' : 'Loss Claim'} triggered: all positions closed and trading stopped for today.` : session.pending ? 'Waiting for broker confirmation. No new entry can be submitted.'
     : !leg ? 'Waiting for the completed opening reference.' : leg.position ? 'Position open: monitoring selected targets and the completed-candle protective exit.'
       : !enabled ? 'This leg is disabled in the session settings.' : !quota ? 'The configured entry limit has been reached.'
         : cutoff != null && now >= cutoff ? 'Cutoff reached: new entries are disabled.' : !session.pnlVerified ? 'Quantity accounting is unverified. Automatic entries are blocked; review the broker ledger.' : session.status !== 'running' ? `Session is ${session.status}.`

@@ -1,5 +1,7 @@
-import type { Position } from './model.ts'
+import type { Mark, Position, TradingSession } from './model.ts'
+import { freshMark } from './market.ts'
 import type { StrategySettings } from './settings.ts'
+import { settingsFor } from './settings.ts'
 export type StrategyDirection = 'buy' | 'sell' | 'both'
 export const directionOf = (settings?: Pick<StrategySettings, 'direction'> | null): StrategyDirection =>
   settings?.direction === 'sell' ? 'sell' : settings?.direction === 'both' ? 'both' : 'buy'
@@ -41,4 +43,27 @@ export const isBeyondEntry = (price: number, leg: { upper: number; lower: number
   }
   const movement = signFor(settings) * (price - entryLevel(leg, settings))
   return inclusive ? movement >= 0 : movement > 0
+}
+
+export function sessionTotalPnl(
+  session: Pick<TradingSession, 'legs' | 'pnlVerified' | 'settings'>,
+  marks: Record<string, Mark>,
+  now: number,
+  maxAge = 5000,
+): number | null {
+  if (!session.pnlVerified) return null
+  const settings = settingsFor(session)
+  let realized = 0
+  let open = 0
+  for (const side of ['CE', 'PE'] as const) {
+    const leg = session.legs[side]
+    if (!leg) continue
+    realized += leg.realized
+    if (leg.position) {
+      const mark = marks[leg.contract.token]
+      if (!freshMark(mark, now, maxAge)) return null
+      open += positionPnl(leg.position, mark!.price, settings)
+    }
+  }
+  return Number((realized + open).toFixed(2))
 }
