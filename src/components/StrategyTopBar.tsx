@@ -1,6 +1,6 @@
 import { BookOpen, Check, Clock, Target } from 'lucide-react'
-import type { StrategyDirection } from '../../shared/strategy'
-import { directionOf } from '../../shared/strategy'
+import type { StrategyDirection, StrategyVersion } from '../../shared/strategy'
+import { directionOf, versionOf } from '../../shared/strategy'
 import { targetLabel } from '../../shared/targets'
 import { productFor, pnlClaimLimits } from '../../shared/settings'
 import type { StrategySettings } from '../../shared/settings'
@@ -13,6 +13,7 @@ interface StrategyTopBarProps {
   working: string
   direction?: StrategyDirection | null
   onDirectionChange?: (dir: StrategyDirection) => void
+  onVersionChange?: (version: StrategyVersion) => void
   onRules?: () => void
 }
 
@@ -29,6 +30,7 @@ export function StrategyTopBar({
   working,
   direction,
   onDirectionChange,
+  onVersionChange,
   onRules,
 }: StrategyTopBarProps) {
   const currentDir = direction ?? directionOf(settings)
@@ -55,6 +57,21 @@ export function StrategyTopBar({
               onClick={() => onDirectionChange?.(item.key)}
             >
               <span className="dir-btn-label">{item.label}</span>
+              {isActive && <Check size={12} strokeWidth={3} className="dir-check-icon" />}
+            </button>
+          )
+        })}
+      </div>
+      <div className="strategy-direction-pills" role="radiogroup" aria-label="Strategy Version">
+        {(['1.0', '1.1'] as StrategyVersion[]).map((v) => {
+          const isActive = versionOf(settings) === v
+          return (
+            <button key={v} type="button" role="radio" aria-checked={isActive}
+              disabled={locked || !!working || !onVersionChange}
+              className={`strategy-dir-btn ${isActive ? 'active' : ''}`}
+              title={v === '1.0' ? 'Original 009 rules, unchanged' : 'Improved buy guardrails: wider breakout, entry stop, one leg, max 2 entries'}
+              onClick={() => onVersionChange?.(v)}>
+              <span className="dir-btn-label">V{v}</span>
               {isActive && <Check size={12} strokeWidth={3} className="dir-check-icon" />}
             </button>
           )

@@ -50,6 +50,7 @@ export interface Position {
   target1Remaining: number;
   entryQuantity: number;
   direction?: 'buy' | 'sell';
+  peakPremium?: number;
 }
 export interface Leg {
   lastDecision?: { candle: Candle; evaluatedAt: number; signal: 'BREAKOUT' | 'LOWER_CLOSE' | 'UPPER_CLOSE' | null; explanation: string };

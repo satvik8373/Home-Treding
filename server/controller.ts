@@ -1,4 +1,4 @@
-import { directionOf, signFor, isBeyondEntry, sessionTotalPnl } from '../shared/strategy.ts'
+import { directionOf, signFor, isBeyondEntry, sessionTotalPnl, versionOf } from '../shared/strategy.ts'
 import type { StrategyDirection } from '../shared/strategy.ts'
 import { randomUUID } from 'node:crypto'
 import type { Activity, AppState, BrokerConnection, Candle, Mark, Mode, OrderAudit, OrderIntent, Reason, Side, TradingSession } from '../shared/model.ts'
@@ -500,6 +500,12 @@ export class Controller {
     const intentDirection: 'buy' | 'sell' = buy
       ? (dir === 'both' ? (leg.pendingDirection ?? 'buy') : (dir === 'sell' ? 'sell' : 'buy'))
       : (leg.position?.direction ?? (dir === 'sell' ? 'sell' : 'buy'))
+    // V1.1 buy: only one leg long at a time (no CE+PE theta bleed).
+    if (buy && intentDirection === 'buy' && versionOf(settingsFor(session)) === '1.1'
+      && SIDES.some(s => s !== side && session.legs[s]?.position)) {
+      leg.pendingBreakout = null
+      this.note(`${side} V1.1 buy skipped: the other leg is already open.`); return
+    }
     const transaction = buy
       ? (intentDirection === 'sell' ? 'SELL' : 'BUY')
       : (intentDirection === 'sell' ? 'BUY' : 'SELL')

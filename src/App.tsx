@@ -452,6 +452,9 @@ export default function App() {
                 setSelectedDirection(dir)
                 setLiveAck(false)
               }}
+              onVersionChange={(version) => {
+                void action('/api/strategy/settings', { ...selectedSettings, direction: chosenDirection, version }, 'save-settings')
+              }}
               onRules={() => setRulesDialog(true)}
             />
 

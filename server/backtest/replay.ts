@@ -1,5 +1,5 @@
-import { signFor, referenceStop, isBeyondEntry, entryTransaction, exitTransaction, directionOf } from '../../shared/strategy.ts'
-import { levels } from '../strategy.ts'
+import { signFor, referenceStop, isBeyondEntry, entryTransaction, exitTransaction, directionOf, versionOf, V11_BUY } from '../../shared/strategy.ts'
+import { levels, buyCandleOk } from '../strategy.ts'
 import { targetPrice, targetDeadline, targetEnabled } from '../../shared/targets.ts'
 import type { BacktestCycle, BacktestDataset, BacktestDay, BacktestOptions, BacktestReport, EquityPoint } from '../../shared/backtest.ts'
 import type { Reason, Side } from '../../shared/model.ts'
@@ -19,9 +19,10 @@ export const ASSUMPTIONS = [
   'Costs are a fixed estimate per simulated order. Zero costs exclude brokerage and taxes. Drawdown uses synchronized candle-close marks, not the unknown intrabar path.',
   'Imported contracts are user-supplied. Missing option data is never replaced by NIFTY spot prices or current expiry contracts.',
   'References stay fixed all day. Buy re-entry needs a post-exit close below the original upper breakout, then a later close above it. Sell needs a post-exit close above the original lower breakout, then a later close below it. An intrabar-unknown exit cannot use that same bar as its reset.',
+  'V1.1 (buy only): wider breakout (min +5 pts/+2%), strong-body candle, no chase beyond reference+40, no fresh entry after 14:30 IST, max 2 entries/leg, one long leg at a time, entry-20 hard stop, breakeven after T1, trailing stop 10 pts below peak after +20. V1.0 is unchanged.',
   'When enabled, the premium stop exits at the fixed 09:15–09:20 option reference close minus the configured points for Buy, plus those points for Sell. Gaps fill at the observed open with slippage. After open-price targets, ambiguous intrabar stop/target touches assume stop first; OHLC cannot establish tick order.',
 ]
-type Position = { average: number; quantity: number; firstTarget: boolean; cycle: BacktestCycle; direction: 'buy' | 'sell' }
+type Position = { average: number; quantity: number; firstTarget: boolean; cycle: BacktestCycle; direction: 'buy' | 'sell'; peak: number; entryQuantity: number }
 
 /** Standalone deterministic OHLC engine. No live strategy/session/broker objects. */
 export function replay(data: BacktestDataset, config: BacktestOptions): BacktestDay {
@@ -42,6 +43,16 @@ export function replay(data: BacktestDataset, config: BacktestOptions): Backtest
   const claim = pnlClaimLimits(settings)
   let claimed: 'PROFIT_CLAIM' | 'LOSS_CLAIM' | null = null
   let peak = 0
+  const v11 = versionOf(settings) === '1.1'
+  const effStop = (side: Side, p: Position): number | null => {
+    const ref = (settings.stopLossPoints ?? 0) > 0 ? referenceStop(reference[side].close, settings, p.direction) : null
+    if (!v11 || p.direction !== 'buy') return ref
+    const stops = [p.average - V11_BUY.entryStopPoints]
+    if (ref != null) stops.push(ref)
+    if (p.firstTarget && p.quantity < p.entryQuantity) stops.push(p.average)
+    if (p.peak >= p.average + V11_BUY.entryStopPoints) stops.push(p.peak - V11_BUY.trailPoints)
+    return round(Math.max(...stops))
+  }
   function execute(side: Side, reason: Reason | 'BREAKOUT_SELL', market: number, at: number, timing: NonNullable<BacktestDay['fills'][number]['timing']>) {
     const entering = reason === 'BREAKOUT' || reason === 'BREAKOUT_SELL', contract = data.contracts[side], position = positions[side]
     const actualReason: Reason = reason === 'BREAKOUT_SELL' ? 'BREAKOUT' : reason
@@ -63,7 +74,7 @@ export function replay(data: BacktestDataset, config: BacktestOptions): Backtest
     const posSign = posDir === 'sell' ? -1 : 1
     if (entering) {
       cycle = { id, date: data.date, side, symbol: contract.symbol, entryAt: at, entryPrice: price, exitAt: null, quantity, remaining: quantity, grossPnl: 0, fees: 0, netPnl: 0 }
-      result.cycles.push(cycle); entries[side]++; positions[side] = { average: price, quantity, firstTarget: !targetEnabled(settings, 1), cycle, direction: posDir }
+      result.cycles.push(cycle); entries[side]++; positions[side] = { average: price, quantity, firstTarget: !targetEnabled(settings, 1), cycle, direction: posDir, peak: price, entryQuantity: quantity }
       reentryReady[side] = false
     }
     const grossPnl = entering ? null : round(posSign * (price - position!.average) * quantity)
@@ -127,7 +138,8 @@ export function replay(data: BacktestDataset, config: BacktestOptions): Backtest
         const openingPosition = positions[side]
         const curDir = openingPosition?.direction ?? (directionOf(settings) === 'sell' ? 'sell' : 'buy')
         const curSign = curDir === 'sell' ? -1 : 1
-        if (openingPosition && (settings.stopLossPoints ?? 0) > 0 && curSign * (bar.open - referenceStop(reference[side].close, settings, curDir)) <= 0) execute(side, 'STOP_LOSS', bar.open, bar.start, 'gap-open')
+        const openStop = openingPosition ? effStop(side, openingPosition) : null
+        if (openingPosition && openStop != null && curSign * (bar.open - openStop) <= 0) execute(side, 'STOP_LOSS', bar.open, bar.start, 'gap-open')
         if (positions[side] && checkSyncedClaim(bar.start, { CE: ce.open, PE: pe.open }, 'gap-open')) break
         // Known open-price target fills precede unknown intrabar movement.
         for (const target of ['TARGET_1', 'TARGET_2'] as const) {
@@ -145,8 +157,7 @@ export function replay(data: BacktestDataset, config: BacktestOptions): Backtest
         if (remaining) {
           const rDir = remaining.direction
           const rSign = rDir === 'sell' ? -1 : 1
-          const hasRefStop = (settings.stopLossPoints ?? 0) > 0
-          const stop = hasRefStop ? referenceStop(reference[side].close, settings, rDir) : null
+          const stop = effStop(side, remaining)
           const lossLevel = claim.enabled && singleOpen() && claim.lossClaimInr > 0
             ? round(Math.max(0.01, remaining.average + rSign * ((-claim.lossClaimInr - result.grossPnl) / remaining.quantity)))
             : null
@@ -176,6 +187,7 @@ export function replay(data: BacktestDataset, config: BacktestOptions): Backtest
         }
         if (claimed) break
         const afterTargets = positions[side]
+        if (positions[side] && positions[side]!.direction === 'buy') positions[side]!.peak = Math.max(positions[side]!.peak, bar.high)
         if (afterTargets && claim.enabled && singleOpen() && claim.profitClaimInr > 0) {
           const tSign = afterTargets.direction === 'sell' ? -1 : 1
           const profitLevel = round(Math.max(0.01, afterTargets.average + tSign * ((claim.profitClaimInr - result.grossPnl) / afterTargets.quantity)))
@@ -202,14 +214,17 @@ export function replay(data: BacktestDataset, config: BacktestOptions): Backtest
               if (pDir === 'sell' ? bar.close > reference[side].upper : bar.close < reference[side].lower) {
                 pending[side] = pDir === 'sell' ? 'UPPER_CLOSE' : 'LOWER_CLOSE'
               }
-            } else if (settings.enabledSides.includes(side) && (!settings.maxEntriesPerLeg || entries[side] < settings.maxEntriesPerLeg)) {
+            } else if (settings.enabledSides.includes(side) && (!(v11 && directionOf(settings) !== 'sell' ? Math.min(settings.maxEntriesPerLeg || V11_BUY.maxEntriesPerLeg, V11_BUY.maxEntriesPerLeg) : settings.maxEntriesPerLeg) || entries[side] < (v11 && directionOf(settings) !== 'sell' ? Math.min(settings.maxEntriesPerLeg || V11_BUY.maxEntriesPerLeg, V11_BUY.maxEntriesPerLeg) : settings.maxEntriesPerLeg))) {
               const ready = entries[side] === 0 || reentryReady[side]
               if (ready) {
+                const otherBusy = sides.some(s => s !== side && (positions[s] || pending[s]))
+                const buyOk = buyCandleOk({ reference: { close: reference[side].close } } as never, bar, settings, data.date) && !(v11 && otherBusy)
                 if (isBoth) {
-                  if (bar.close >= reference[side].upper) pending[side] = 'BREAKOUT'
+                  if (bar.close >= reference[side].upper && buyOk) pending[side] = 'BREAKOUT'
                   else if (bar.close <= reference[side].lower) pending[side] = 'BREAKOUT_SELL'
                 } else {
-                  if (entries[side] === 0 ? isBeyondEntry(bar.close, reference[side], settings, true) : reentryReady[side] && isBeyondEntry(bar.close, reference[side], settings)) {
+                  if ((entries[side] === 0 ? isBeyondEntry(bar.close, reference[side], settings, true) : reentryReady[side] && isBeyondEntry(bar.close, reference[side], settings))
+                    && (directionOf(settings) === 'sell' || buyOk)) {
                     pending[side] = 'BREAKOUT'
                   }
                 }
