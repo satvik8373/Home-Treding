@@ -9,6 +9,13 @@ const app = initializeApp({
   authDomain: window.location.hostname === 'home-treding.vercel.app' ? 'home-treding.vercel.app' : 'mavrix-trading.firebaseapp.com',
 })
 export async function googleSignIn() {
+  // Firebase only authorizes the canonical production domain. Deployment/team
+  // URLs (e.g. *-team-mavrix.vercel.app) fail with auth/unauthorized-domain,
+  // so send the user to the canonical domain instead of showing an error.
+  if (window.location.hostname !== 'home-treding.vercel.app' && window.location.hostname.endsWith('.vercel.app')) {
+    window.location.assign('https://home-treding.vercel.app/login')
+    return null
+  }
   const auth = getAuth(app)
   await setPersistence(auth, browserLocalPersistence)
   const provider = new GoogleAuthProvider()

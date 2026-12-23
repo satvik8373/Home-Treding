@@ -36,6 +36,10 @@ export function StrategyTopBar({
 }: StrategyTopBarProps) {
   const currentDir = direction ?? directionOf(settings)
   const [openDir, setOpenDir] = useState<StrategyDirection | null>(null)
+  // Optimistic version: saved settings apply next trading day, and the top bar
+  // may be showing today's locked session settings, so reflect the click now.
+  const [picked, setPicked] = useState<{ dir: StrategyDirection; version: StrategyVersion } | null>(null)
+  const shownVersion = picked && picked.dir === currentDir ? picked.version : versionOf(settings)
 
   return (
     <div className="strategy-top-hub" aria-label="Strategy selection and focus parameters">
@@ -52,25 +56,25 @@ export function StrategyTopBar({
                 aria-checked={isActive}
                 aria-haspopup="menu"
                 aria-expanded={isOpen}
-                disabled={locked || !!working}
+                disabled={!!working}
                 className={`strategy-dir-btn ${isActive ? 'active' : ''}`}
                 title={locked ? 'Stop and flatten session before switching strategy' : `Select ${item.label} (${item.desc})`}
                 onClick={() => { onDirectionChange?.(item.key); setOpenDir(isOpen ? null : item.key) }}
               >
-                <span className="dir-btn-label">{item.label}</span>
+                <span className="dir-btn-label">{item.label}{isActive ? ` · V${shownVersion}` : ''}</span>
                 {isActive && <Check size={12} strokeWidth={3} className="dir-check-icon" />}
                 <ChevronDown size={12} strokeWidth={3} className="dir-check-icon" />
               </button>
               {isOpen && onVersionChange && (
                 <div className="strategy-version-menu" role="menu" aria-label="Strategy Version">
                   {(['1.0', '1.1'] as StrategyVersion[]).map((v) => {
-                    const vActive = versionOf(settings) === v
+                    const vActive = shownVersion === v
                     return (
                       <button key={v} type="button" role="menuitemradio" aria-checked={vActive}
-                        disabled={locked || !!working}
+                        disabled={!!working}
                         className={`strategy-version-item ${vActive ? 'active' : ''}`}
                         title={v === '1.0' ? 'Original 009 rules, unchanged' : 'Improved buy guardrails: wider breakout, entry stop, one leg, max 2 entries'}
-                        onClick={() => { onVersionChange(v); setOpenDir(null) }}>
+                        onClick={() => { setPicked({ dir: item.key, version: v }); onVersionChange(v); setOpenDir(null) }}>
                         <span>V{v}</span>
                         {vActive && <Check size={12} strokeWidth={3} />}
                       </button>
