@@ -1,4 +1,5 @@
-import { BookOpen, Check, Clock, Target } from 'lucide-react'
+import { useState } from 'react'
+import { BookOpen, Check, ChevronDown, Clock, Target } from 'lucide-react'
 import type { StrategyDirection, StrategyVersion } from '../../shared/strategy'
 import { directionOf, versionOf } from '../../shared/strategy'
 import { targetLabel } from '../../shared/targets'
@@ -34,6 +35,7 @@ export function StrategyTopBar({
   onRules,
 }: StrategyTopBarProps) {
   const currentDir = direction ?? directionOf(settings)
+  const [openDir, setOpenDir] = useState<StrategyDirection | null>(null)
 
   return (
     <div className="strategy-top-hub" aria-label="Strategy selection and focus parameters">
@@ -41,39 +43,42 @@ export function StrategyTopBar({
       <div className="strategy-direction-pills" role="radiogroup" aria-label="Strategy Direction">
         {DIRECTIONS.map((item) => {
           const isActive = currentDir === item.key
+          const isOpen = openDir === item.key
           return (
-            <button
-              key={item.key}
-              type="button"
-              role="radio"
-              aria-checked={isActive}
-              disabled={locked || !!working}
-              className={`strategy-dir-btn ${isActive ? 'active' : ''}`}
-              title={
-                locked
-                  ? 'Stop and flatten session before switching strategy'
-                  : `Select ${item.label} (${item.desc})`
-              }
-              onClick={() => onDirectionChange?.(item.key)}
-            >
-              <span className="dir-btn-label">{item.label}</span>
-              {isActive && <Check size={12} strokeWidth={3} className="dir-check-icon" />}
-            </button>
-          )
-        })}
-      </div>
-      <div className="strategy-direction-pills" role="radiogroup" aria-label="Strategy Version">
-        {(['1.0', '1.1'] as StrategyVersion[]).map((v) => {
-          const isActive = versionOf(settings) === v
-          return (
-            <button key={v} type="button" role="radio" aria-checked={isActive}
-              disabled={locked || !!working || !onVersionChange}
-              className={`strategy-dir-btn ${isActive ? 'active' : ''}`}
-              title={v === '1.0' ? 'Original 009 rules, unchanged' : 'Improved buy guardrails: wider breakout, entry stop, one leg, max 2 entries'}
-              onClick={() => onVersionChange?.(v)}>
-              <span className="dir-btn-label">V{v}</span>
-              {isActive && <Check size={12} strokeWidth={3} className="dir-check-icon" />}
-            </button>
+            <div key={item.key} className="strategy-dir-wrap">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={isActive}
+                aria-haspopup="menu"
+                aria-expanded={isOpen}
+                disabled={locked || !!working}
+                className={`strategy-dir-btn ${isActive ? 'active' : ''}`}
+                title={locked ? 'Stop and flatten session before switching strategy' : `Select ${item.label} (${item.desc})`}
+                onClick={() => { onDirectionChange?.(item.key); setOpenDir(isOpen ? null : item.key) }}
+              >
+                <span className="dir-btn-label">{item.label}</span>
+                {isActive && <Check size={12} strokeWidth={3} className="dir-check-icon" />}
+                <ChevronDown size={12} strokeWidth={3} className="dir-check-icon" />
+              </button>
+              {isOpen && onVersionChange && (
+                <div className="strategy-version-menu" role="menu" aria-label="Strategy Version">
+                  {(['1.0', '1.1'] as StrategyVersion[]).map((v) => {
+                    const vActive = versionOf(settings) === v
+                    return (
+                      <button key={v} type="button" role="menuitemradio" aria-checked={vActive}
+                        disabled={locked || !!working}
+                        className={`strategy-version-item ${vActive ? 'active' : ''}`}
+                        title={v === '1.0' ? 'Original 009 rules, unchanged' : 'Improved buy guardrails: wider breakout, entry stop, one leg, max 2 entries'}
+                        onClick={() => { onVersionChange(v); setOpenDir(null) }}>
+                        <span>V{v}</span>
+                        {vActive && <Check size={12} strokeWidth={3} />}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
           )
         })}
       </div>
