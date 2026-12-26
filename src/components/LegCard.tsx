@@ -1,12 +1,13 @@
-import { directionOf, positionPnl, referenceStop, entryLevel } from '../../shared/strategy'
-import { targetPrice, targetDeadline, targetLabel } from '../../shared/targets'
-import { clock } from '../lib/format'
+import { useState } from 'react'
+import { positionPnl, effectiveStopPrice } from '../../shared/strategy'
+import { resolveTarget, targetLabel } from '../../shared/targets'
 import { ArrowDownLeft, ArrowUpRight } from 'lucide-react'
-import type { Leg, Mark, Side } from '../../shared/model'
+import type { Leg, Mark, Side, TradingSession } from '../../shared/model'
 import { freshMark } from '../../shared/market'
 import { money, price } from '../lib/format'
 import { DEFAULT_SETTINGS } from '../../shared/settings'
 import type { StrategySettings } from '../../shared/settings'
+import type { useDashboard } from '../hooks/useDashboard'
 
 export function LegCard({
   side,
@@ -14,25 +15,64 @@ export function LegCard({
   mark,
   now,
   settings = DEFAULT_SETTINGS,
+  session,
+  online = false,
+  working = '',
+  action,
 }: {
   side: Side
   leg?: Leg
   mark?: Mark
   now: number
   settings?: StrategySettings
+  session?: TradingSession | null
+  online?: boolean
+  working?: string
+  action?: ReturnType<typeof useDashboard>['action']
 }) {
   const fresh = freshMark(mark, now)
   const position = leg?.position
+  const day = new Date(now + 330 * 60_000).toISOString().slice(0, 10)
+  const sameDayLow = leg && leg.dayLowDate === day && leg.dayLow != null ? leg.dayLow : null
+  const entryDayLow = position?.entryDayLow ?? sameDayLow
+
+  const [t1Draft, setT1Draft] = useState('')
+  const [t2Draft, setT2Draft] = useState('')
+  const [slDraft, setSlDraft] = useState('')
 
   const targetDisplay = (target: 1 | 2) => {
     if (!position || (target === 1 && !settings.target1Lots)) return '—'
-    const level = targetPrice(settings, target, position.average, position.direction)
-    const day = new Date(now + 330 * 60_000).toISOString().slice(0, 10)
-    const deadline = targetDeadline(settings, target, position.entryAt, day)
-    return level != null ? price(level) : deadline != null ? `${clock(deadline, true)} IST` : targetLabel(settings, target)
+    const manualOverride = target === 1 ? leg?.manualOverride?.target1 : leg?.manualOverride?.target2
+    const resolved = resolveTarget(settings, target, position.average, position.direction, { dayLow: entryDayLow, manualOverride })
+    if (resolved.price != null) return `${price(resolved.price)}${resolved.source === 'manual' ? ' (manual)' : resolved.source === 'auto' ? ' (auto)' : ''}`
+    if (resolved.source === 'skipped') return 'Skipped (≤ entry)'
+    return targetLabel(settings, target)
   }
 
+  const activeStop = position && leg
+    ? effectiveStopPrice({
+        referenceClose: leg.reference.close,
+        entryPrice: position.average,
+        decisionClose: position.entryDecisionClose ?? leg.decisionClose,
+        manualStopLoss: leg.manualOverride?.stopLoss,
+      }, settings, position.direction)
+    : null
+
   const pnl = position && fresh ? positionPnl(position, mark.price, settings) : null
+  const canManual = !!action && !!session && !!leg && online && !working && !session.pending
+
+  async function submitOverride(event: React.FormEvent) {
+    event.preventDefault()
+    if (!action) return
+    const parse = (raw: string) => raw.trim() === '' ? null : Number(raw)
+    await action('/api/strategy/manual', {
+      action: 'override_levels',
+      side,
+      target1: parse(t1Draft),
+      target2: parse(t2Draft),
+      stopLoss: parse(slDraft),
+    }, `override-${side}`)
+  }
 
   return (
     <section
@@ -55,18 +95,12 @@ export function LegCard({
                 {leg?.contract.strike.toLocaleString('en-IN') ?? 'ATM'}
               </small>
             </h3>
-            <p>{leg?.contract.symbol ?? 'Waiting for reference candle'}</p>
+            <p>{leg?.contract.symbol ?? 'Waiting for 09:20 reference'}</p>
           </div>
         </div>
 
         <span className={`tag ${position ? 'positive' : ''}`}>
-          {position
-            ? position.direction === 'sell' || directionOf(settings) === 'sell'
-              ? 'Short'
-              : 'Long'
-            : leg
-            ? 'Watching'
-            : 'Waiting'}
+          {position ? 'Long' : leg ? 'Watching' : 'Waiting'}
         </span>
       </div>
 
@@ -94,49 +128,26 @@ export function LegCard({
 
       <dl className="leg-values">
         <div>
-          <dt>Reference</dt>
+          <dt>09:20 Ref</dt>
           <dd>{price(leg?.reference.close)}</dd>
         </div>
         <div>
-          <dt>Breakout</dt>
-          <dd>
-            {leg
-              ? directionOf(settings) === 'both'
-                ? `↑${price(leg.upper)} ↓${price(leg.lower)}`
-                : price(entryLevel(leg, settings))
-              : '—'}
-          </dd>
+          <dt>Day low (today)</dt>
+          <dd>{price(sameDayLow)}</dd>
         </div>
-        <div>
-          <dt>
-            {position?.direction === 'sell' || directionOf(settings) === 'sell'
-              ? 'Upper exit'
-              : 'Lower exit'}
-          </dt>
-          <dd>
-            {price(
-              leg
-                ? position?.direction === 'sell' || directionOf(settings) === 'sell'
-                  ? leg.upper
-                  : leg.lower
-                : null
-            )}
-          </dd>
-        </div>
+        {leg?.decisionClose != null && (
+          <div>
+            <dt>{settings.decisionTime ?? '09:40'} close</dt>
+            <dd>{price(leg.decisionClose)}</dd>
+          </div>
+        )}
         <div>
           <dt>Avg fill</dt>
           <dd>{price(position?.average)}</dd>
         </div>
         <div>
-          <dt>Reference stop</dt>
-          <dd>
-            {position &&
-            (settings.stopLossPoints ?? 0) > 0 &&
-            leg?.reference.close != null &&
-            referenceStop(leg.reference.close, settings, position.direction) > 0
-              ? price(referenceStop(leg.reference.close, settings, position.direction))
-              : '—'}
-          </dd>
+          <dt>Stop loss</dt>
+          <dd>{activeStop != null ? `${price(activeStop)}${leg?.manualOverride?.stopLoss != null ? ' (manual)' : ''}` : '—'}</dd>
         </div>
         <div>
           <dt>Target 1</dt>
@@ -148,12 +159,60 @@ export function LegCard({
         </div>
       </dl>
 
+      {action && session && leg && (
+        <div style={{ marginTop: '10px', paddingTop: '10px', borderTop: '1px solid #e2e8f0', display: 'grid', gap: '8px' }}>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            {position ? (
+              <>
+                <button
+                  type="button"
+                  className="button secondary"
+                  style={{ padding: '4px 10px', fontSize: '11px' }}
+                  disabled={!canManual}
+                  onClick={() => void action('/api/strategy/manual', { action: 'exit_leg', side, confirmLive: session.mode === 'live' }, `exit-${side}`)}
+                >
+                  Exit {side}
+                </button>
+                <button
+                  type="button"
+                  className="button secondary"
+                  style={{ padding: '4px 10px', fontSize: '11px' }}
+                  disabled={!canManual}
+                  onClick={() => void action('/api/strategy/manual', { action: 'switch_side', side, confirmLive: session.mode === 'live' }, `switch-${side}`)}
+                >
+                  Switch to {side === 'CE' ? 'PE' : 'CE'}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="button secondary"
+                style={{ padding: '4px 10px', fontSize: '11px' }}
+                disabled={!canManual || !!session.claimTriggered}
+                onClick={() => void action('/api/strategy/manual', { action: 'force_entry', side, direction: 'buy', confirmLive: session.mode === 'live' }, `buy-${side}`)}
+              >
+                Manual Buy {side}
+              </button>
+            )}
+          </div>
+          {position && (
+            <details style={{ fontSize: '11px', color: '#475569' }}>
+              <summary style={{ cursor: 'pointer' }}>Override T1 / T2 / SL</summary>
+              <form onSubmit={e => void submitOverride(e)} style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}>
+                <input type="number" step="0.05" min="0.05" placeholder="T1 ₹" value={t1Draft} onChange={e => setT1Draft(e.target.value)} style={{ width: '74px', padding: '4px 6px', border: '1px solid #cbd5e1', borderRadius: '6px' }} />
+                <input type="number" step="0.05" min="0.05" placeholder="T2 ₹" value={t2Draft} onChange={e => setT2Draft(e.target.value)} style={{ width: '74px', padding: '4px 6px', border: '1px solid #cbd5e1', borderRadius: '6px' }} />
+                <input type="number" step="0.05" min="0.05" placeholder="SL ₹" value={slDraft} onChange={e => setSlDraft(e.target.value)} style={{ width: '74px', padding: '4px 6px', border: '1px solid #cbd5e1', borderRadius: '6px' }} />
+                <button type="submit" className="button secondary" disabled={!canManual} style={{ padding: '4px 8px', fontSize: '11px' }}>Set</button>
+              </form>
+            </details>
+          )}
+        </div>
+      )}
+
       <div className="leg-footer">
         <span>
           {leg?.entries ?? 0} entries
-          {leg
-            ? ` · lot ${leg.contract.lotSize} · entry ${settings.entryLots * leg.contract.lotSize} units`
-            : ''}
+          {leg ? ` · lot ${leg.contract.lotSize} · entry ${settings.entryLots * leg.contract.lotSize} units` : ''}
         </span>
       </div>
     </section>

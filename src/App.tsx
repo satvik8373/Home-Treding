@@ -1,6 +1,5 @@
 import { BrandLogo } from './components/BrandLogo'
-import { directionOf, positionPnl } from '../shared/strategy'
-import type { StrategyDirection } from '../shared/strategy'
+import { positionPnl } from '../shared/strategy'
 import './components/StrategySettingsPanel.css'
 import { StrategySettingsPanel } from './components/StrategySettingsPanel'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -36,7 +35,8 @@ import { clock } from './lib/format'
 import { BacktestPanel } from './components/BacktestPanel'
 import { TransparencyPanel } from './components/TransparencyPanel'
 import { AnalyticsPanel } from './components/AnalyticsPanel'
-import { DEFAULT_SETTINGS, SELL_DEFAULT_SETTINGS, BOTH_DEFAULT_SETTINGS, settingsFor } from '../shared/settings'
+import { InsightsPanel } from './components/InsightsPanel'
+import { DEFAULT_SETTINGS, settingsFor } from '../shared/settings'
 import { useDashboard } from './hooks/useDashboard'
 import { useDeployment } from './lib/deployment'
 import { WorkspaceSidebar } from './components/WorkspaceSidebar'
@@ -71,7 +71,6 @@ export default function App() {
   const { data, online, now, error, setError, notice, setNotice, working, action } = useDashboard()
   const [brokerDialog, setBrokerDialog] = useState(false)
   const [rulesDialog, setRulesDialog] = useState(false)
-  const [selectedDirection, setSelectedDirection] = useState<StrategyDirection | null>(null)
   const [mode, setMode] = useState<Mode>('paper')
   const [liveAck, setLiveAck] = useState(false)
   const [view, setView] = useState<WorkspaceView>(currentView)
@@ -163,18 +162,8 @@ export default function App() {
     (['armed', 'preparing', 'running', 'stopping'].includes(engineSession.status) ||
       !!engineSession.pending ||
       Object.values(engineSession.legs).some((leg) => !!leg?.position))
-  const chosenDirection = engineLocked
-    ? directionOf(engineSession?.settings)
-    : selectedDirection ?? directionOf(engineSession?.settings)
-  const selectedSettings =
-    data?.strategyProfiles?.[chosenDirection] ??
-    (chosenDirection === 'sell'
-      ? SELL_DEFAULT_SETTINGS
-      : chosenDirection === 'both'
-        ? BOTH_DEFAULT_SETTINGS
-        : data?.savedSettings ?? DEFAULT_SETTINGS)
-  const session =
-    engineSession && directionOf(engineSession.settings) === chosenDirection ? engineSession : undefined
+  const selectedSettings = data?.savedSettings ?? DEFAULT_SETTINGS
+  const session = engineSession ?? undefined
   const running = !!session && ['armed', 'preparing', 'running', 'stopping'].includes(session.status)
   const sides: Side[] = ['CE', 'PE']
   const positions = sides.filter((side) => !!session?.legs[side]?.position)
@@ -344,8 +333,8 @@ export default function App() {
         onNavigate={navigate}
         onBroker={() => setBrokerDialog(true)}
         onRules={() => setRulesDialog(true)}
-        onProfile={account ? () => setProfileOpen(true) : undefined}
-        accountName={account?.user?.name}
+        onProfile={() => setProfileOpen(true)}
+        accountName={account?.user?.name ?? 'Local Paper'}
       />
 
       <main id="workspace-content" tabIndex={-1}>
@@ -436,8 +425,10 @@ export default function App() {
             deploymentAvailable={deployment.available}
             brokerPhase={broker?.connection?.phase}
             brokerLinked={!!broker?.linked}
+            feedStatus={broker?.feed}
+            online={online}
             onBroker={() => setBrokerDialog(true)}
-            onProfile={account ? () => setProfileOpen(true) : undefined}
+            onProfile={() => setProfileOpen(true)}
           />
 
           <div className="fintech-dashboard neo-mobile-canvas" aria-label="Strategy controls and session summary">
@@ -447,11 +438,6 @@ export default function App() {
               session={session}
               locked={locked}
               working={working}
-              direction={chosenDirection}
-              onDirectionChange={(dir) => {
-                setSelectedDirection(dir)
-                setLiveAck(false)
-              }}
               onRules={() => setRulesDialog(true)}
             />
 
@@ -494,6 +480,10 @@ export default function App() {
                     mark={markFor(side)}
                     now={now}
                     settings={session ? settingsFor(session) : selectedSettings}
+                    session={session}
+                    online={online}
+                    working={working}
+                    action={action}
                   />
                 ))}
               </div>
@@ -636,7 +626,6 @@ export default function App() {
         <div hidden={view !== 'settings'}>
           <div className="neo-mobile-canvas">
             <StrategySettingsPanel
-              key={chosenDirection}
               saved={selectedSettings}
               effective={session ? settingsFor(session) : selectedSettings}
               active={running}
@@ -668,11 +657,16 @@ export default function App() {
 
         {/* 6. Analytics View */}
         {view === 'analytics' && (
-          <AnalyticsPanel
-            key={engineSession?.mode ?? mode}
-            initialMode={engineSession?.mode ?? mode}
-            online={online}
-          />
+          <>
+            <AnalyticsPanel
+              key={engineSession?.mode ?? mode}
+              initialMode={engineSession?.mode ?? mode}
+              online={online}
+            />
+            <div className="neo-mobile-canvas">
+              <InsightsPanel mode={engineSession?.mode ?? mode} online={online} action={action} />
+            </div>
+          </>
         )}
 
         <footer className="page-footer neo-page-footer">

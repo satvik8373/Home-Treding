@@ -139,6 +139,20 @@ export function PortfolioHeroCard({
           </div>
         )}
 
+        {session?.claimWarning && (
+          <div className="hero-limit-notice" role="status">
+            <AlertCircle size={13} />
+            <span>{session.claimWarning}</span>
+          </div>
+        )}
+
+        {session?.autoEntriesPaused && !claimedStop && (
+          <div className="hero-limit-notice" role="status">
+            <Info size={13} />
+            <span>Automatic entries paused for today after manual intervention.</span>
+          </div>
+        )}
+
         <div className="hero-actions-row neo-actions-row">
           {locked ? (
             <button

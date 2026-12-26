@@ -23,5 +23,7 @@ export function acceptedActionNotice(path: string): string | null {
   if (path === '/api/strategy/start') return 'Start / resume request accepted. Follow the engine status for progress.'
   if (path === '/api/strategy/stop') return 'Stop request accepted. Closing is complete only when the engine confirms both legs are flat.'
   if (path === '/api/strategy/reconcile') return 'Reconciliation request completed. Check the updated session status.'
+  if (path === '/api/strategy/manual') return 'Manual intervention recorded. Review the updated leg status and logs.'
+  if (path === '/api/strategy/protection') return 'Protection & P&L Claim updated for the active session.'
   return null
 }

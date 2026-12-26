@@ -152,7 +152,7 @@ test("backtest HTTP imports full sessions, exports pinned data and fills, and le
   assert.equal(job.status, "complete");
   assert.equal(job.result?.summary.completeSessions, 1);
   assert.equal(job.result?.days[0].source, "import");
-  assert.equal(job.result?.summary.orderCount, 4);
+  assert.equal(job.result?.summary.orderCount, 2);
   const csv = await fetch(`${root}/api/backtest/jobs/${job.id}/trades.csv`);
   assert.equal(csv.status, 200);
   assert.match(await csv.text(), /BREAKOUT/);

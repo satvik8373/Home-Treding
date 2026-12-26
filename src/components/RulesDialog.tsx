@@ -1,67 +1,29 @@
-import { directionOf, strategyName } from '../../shared/strategy';
-import { targetLabel } from '../../shared/targets';
-import { Dialog } from "./Dialog";
-import { DEFAULT_SETTINGS, pnlClaimLimits } from '../../shared/settings';
-import type { StrategySettings } from '../../shared/settings';
+import { targetLabel } from '../../shared/targets'
+import { Dialog } from './Dialog'
+import { DEFAULT_SETTINGS, morningCloseRuleOf, pnlClaimLimits, stopLossAnchorOf } from '../../shared/settings'
+import type { StrategySettings } from '../../shared/settings'
 
 const rules = (settings: StrategySettings) => {
-  const dir = directionOf(settings)
+  const claim = pnlClaimLimits(settings)
   return [
-    [
-      "ATM selection",
-      "Nearest strike to NIFTY’s 09:20 opening-candle close; nearest valid expiry and official lot size.",
-    ],
-    [
-      "Reference",
-      "Each option’s completed 09:15–09:20 close, locked for the day.",
-    ],
-    ['Day continuity', 'Stop/Start, engine restarts and settings changes retain the same day-session, reference, trades and entry/reset state. Setting changes apply next trading day. A process restart checkpoints the running session; Stop & square off explicitly closes positions.'],
-    [
-      "Entry",
-      dir === 'both'
-        ? `From 09:25: a new completed 5m close beyond reference levels. BUY when closing ≥ upper breakout (+${settings.breakoutPercent}%), or SELL short when closing ≤ lower breakdown (-${settings.breakoutPercent}%). ${settings.entryLots} lots when that enabled leg is flat.`
-        : `From 09:25: a new completed 5m close ${dir === 'sell' ? '≤' : '≥'} reference × ${(1 + (dir === 'sell' ? -1 : 1) * settings.breakoutPercent / 100).toFixed(6)}. ${dir === 'sell' ? 'SELL short' : 'BUY'} ${settings.entryLots} lots when that enabled leg is flat.`,
-    ],
-    [
-      "Targets",
-      `T1: ${settings.target1Lots ? `${settings.target1Lots} lots at ${targetLabel(settings, 1)}` : 'skipped'}. T2: all remaining units at ${targetLabel(settings, 2)}, after T1 completes. Minutes count from the original entry, not from T1. Time exits run regardless of P&L; clock deadlines already passed become due after entry. Fresh market data and confirmed broker fills are required. Stop/lower exit and square-off retain priority.`,
-    ],
-    [
-      dir === 'both' ? 'Opposite candle exit' : dir === 'sell' ? 'Upper exit' : 'Lower exit',
-      dir === 'both'
-        ? `A completed 5m close across the channel (below lower for BUY, or above upper for SELL) squares off the remaining quantity.`
-        : `A completed 5m close ${dir === 'sell' ? '>' : '<'} reference × ${(1 + (dir === 'sell' ? 1 : -1) * settings.exitPercent / 100).toFixed(6)} ${dir === 'sell' ? 'BUYs back' : 'SELLs'} the remaining quantity.`,
-    ],
-    ['Reference stop', (settings.stopLossPoints ?? 0) > 0 ? `A fresh option price at or beyond the original opening close ${dir === 'sell' ? '+ ₹' : dir === 'both' ? '± ₹' : '− ₹'}${settings.stopLossPoints} exits all remaining units. This stop stays fixed through targets and re-entries; actual fills may differ. Candle-close exits remain active.` : 'Disabled for this snapshot. The completed-candle exit remains active.'],
-    [
-      "Re-entry",
-      `After a full exit, a completed 5m candle must reset ${dir === 'both' ? 'inside the reference channel (between lower and upper levels)' : dir === 'sell' ? 'above the original lower sell breakout' : 'below the original upper buy breakout'}. A later candle must close beyond that level before another entry. The morning reference never changes. ${settings.maxEntriesPerLeg ? `Maximum ${settings.maxEntriesPerLeg} entries per leg.` : 'No configured entry-count cap.'}`,
-    ],
-    [
-      "Cutoff",
-      `${settings.cutoff} IST: block entries and square off held strategy positions. Stop uses the same exit flow.`,
-    ],
-    [
-      "P&L Claim",
-      (() => {
-        const claim = pnlClaimLimits(settings)
-        if (!claim.enabled) return 'Disabled (toggle Off). Targets, stops, candle exits and re-entries run untouched.'
-        const limits = [
-          claim.profitClaimInr > 0 ? `+₹${claim.profitClaimInr.toLocaleString('en-IN')} profit` : null,
-          claim.lossClaimInr > 0 ? `−₹${claim.lossClaimInr.toLocaleString('en-IN')} loss` : null,
-        ].filter(Boolean).join(' or ')
-        return `Enabled (${limits}): immediately closes all open positions across legs without waiting for targets and stops the strategy for today.`
-      })(),
-    ],
-  ];
-};
+    ['09:20 Capture', 'Nearest ATM Call and Put strike to NIFTY 09:15–09:20 close are locked for the day.'],
+    ['Same-Day Low', 'Tracked strictly from 09:15 IST onward for each strike. Previous day low is never used.'],
+    ['Decision & Entry', `At ${settings.decisionTime ?? '09:40'} IST, selects the side using "${morningCloseRuleOf(settings).replaceAll('_', ' ')}" and enters ${settings.entryLots} lots (${settings.product ?? 'MIS'}).`],
+    ['Targets', `T1: ${settings.target1Lots ? `${settings.target1Lots} lots at ${targetLabel(settings, 1)}` : 'Skipped'}. T2: remaining lots at ${targetLabel(settings, 2)}.`],
+    ['Stop Loss', (settings.stopLossPoints ?? 0) > 0 ? `${settings.stopLossPoints} pts below ${stopLossAnchorOf(settings).replaceAll('_', ' ')}. Candle-close exit is ${settings.disableCandleExit !== false ? 'disabled (SL & Target only)' : 'enabled'}.` : 'Disabled.'],
+    ['Manual Override', 'Exit single leg, switch side, force buy, or override T1/T2/SL from the Call/Put cards.'],
+    ['Daily Exit', `Fixed square-off at ${settings.cutoff} IST. No carry-forward; next-day automatic cleanup runs on reconnect.`],
+    ['P&L Claim', claim.enabled ? `Enabled (+₹${claim.profitClaimInr.toLocaleString('en-IN')} / −₹${claim.lossClaimInr.toLocaleString('en-IN')}): exits all open legs and stops for today.` : 'Disabled (toggle Off).'],
+  ]
+}
+
 export function RulesDialog({ onClose, settings = DEFAULT_SETTINGS }: { onClose: () => void; settings?: StrategySettings }) {
   return (
     <Dialog titleId="rules-title" onClose={onClose}>
-      <span className="eyebrow">{strategyName(settings).toUpperCase()}</span>
-      <h2 id="rules-title">The trading rules</h2>
+      <span className="eyebrow">NIFTY 009 · 09:40 DAY-LOW</span>
+      <h2 id="rules-title">Trading rules</h2>
       <p className="dialog-description">
-        Effective {directionOf(settings)} rule snapshot. Breakout {settings.breakoutPercent}% / candle exit {settings.exitPercent}%; {settings.entryLots} lots per entry.
+        Active strategy rules for Paper and Live execution.
       </p>
       <dl className="rules-detail">
         {rules(settings).map(([title, text]) => (
@@ -72,5 +34,5 @@ export function RulesDialog({ onClose, settings = DEFAULT_SETTINGS }: { onClose:
         ))}
       </dl>
     </Dialog>
-  );
+  )
 }

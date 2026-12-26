@@ -6,6 +6,8 @@ interface NeoHeaderProps {
   deploymentAvailable: boolean
   brokerPhase?: string
   brokerLinked?: boolean
+  feedStatus?: 'disconnected' | 'connecting' | 'connected'
+  online?: boolean
   onBroker: () => void
   onLiveScore?: () => void
   onProfile?: () => void
@@ -16,9 +18,28 @@ export function NeoHeader({
   deploymentAvailable,
   brokerPhase,
   brokerLinked,
+  feedStatus,
+  online = true,
   onBroker,
   onProfile,
 }: NeoHeaderProps) {
+  const brokerLabel = !online
+    ? 'Engine Offline'
+    : connected
+      ? feedStatus === 'connected'
+        ? 'mStock Live'
+        : 'mStock (REST)'
+      : brokerPhase === 'retrying'
+        ? 'Reconnecting…'
+        : brokerPhase === 'checking'
+          ? 'Restoring…'
+          : brokerPhase === 'expired'
+            ? 'Token Expired'
+            : brokerPhase === 'rejected'
+              ? 'Disconnected'
+              : brokerLinked
+                ? 'Verify'
+                : 'Connect'
   return (
     <header className="neo-header-bar" aria-label="Terminal header">
       {/* 1. Left: Brand Mark + Title "Mavrix Trading" + Algo Badge */}
@@ -42,15 +63,7 @@ export function NeoHeader({
           onClick={onBroker}
         >
           <Link2 size={13} />
-          <span>
-            {connected
-              ? 'mStock'
-              : brokerPhase === 'checking' || brokerPhase === 'retrying'
-              ? 'Restoring…'
-              : brokerLinked
-              ? 'Verify'
-              : 'Connect'}
-          </span>
+          <span>{brokerLabel}</span>
           {connected && <Check size={12} strokeWidth={2.5} />}
         </button>
 

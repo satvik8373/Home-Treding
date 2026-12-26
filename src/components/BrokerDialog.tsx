@@ -57,6 +57,7 @@ export function BrokerDialog({
   const phase = broker?.connection?.phase;
   const showRecovery = !showConnection && !flowId && !refreshLogin && (phase === 'checking' || phase === 'retrying' || awaitingConnection && phase !== 'expired' && phase !== 'rejected');
   const [network, setNetwork] = useState<ExecutionSetup | null>(null);
+  const [networkFetchError, setNetworkFetchError] = useState('');
   const [setupRevision, setSetupRevision] = useState(0);
   const [copied, setCopied] = useState(false);
 
@@ -66,19 +67,30 @@ export function BrokerDialog({
 
   useEffect(() => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
+    const timer = setTimeout(() => controller.abort(), 10_000);
+    setNetworkFetchError('');
     fetch('/api/setup/network', {
       cache: 'no-store',
       signal: controller.signal,
     })
-      .then(res => res.ok ? res.json() as Promise<ExecutionSetup> : null)
+      .then(async res => {
+        if (res.status === 401) throw new Error('Sign in required to read execution IP (or run npm run dev:isolated).');
+        if (!res.ok) throw new Error(`Execution IP check failed (HTTP ${res.status}).`);
+        return res.json() as Promise<ExecutionSetup>;
+      })
       .then(data => {
         clearTimeout(timer);
-        if (data && !controller.signal.aborted) {
+        if (!controller.signal.aborted) {
           setNetwork(data);
+          setNetworkFetchError('');
         }
       })
-      .catch(() => { clearTimeout(timer); });
+      .catch(err => {
+        clearTimeout(timer);
+        if (!controller.signal.aborted) {
+          setNetworkFetchError(err instanceof Error && err.name !== 'AbortError' ? err.message : 'Execution IP check timed out. Retry or check engine.');
+        }
+      });
     return () => { clearTimeout(timer); controller.abort(); };
   }, [showConnection, setupRevision, connectionRevision]);
 
@@ -254,20 +266,26 @@ export function BrokerDialog({
                       ? 'Dedicated Interface IPv4'
                       : 'Execution IPv4'}
               </span>
-              <code className="broker-ip-code">{executionIp ?? (unassigned ? 'Not assigned' : 'Checking…')}</code>
+              <code className="broker-ip-code">{executionIp ?? (unassigned ? 'Not assigned' : networkFetchError ? 'Unavailable' : 'Checking…')}</code>
             </span>
             <span className={`broker-ip-copy${copied ? ' copied' : ''}`}>
               {copied ? <Check size={13} /> : <Copy size={13} />}
               {copied ? 'Copied' : 'Copy'}
             </span>
           </button>
-          <p className={`broker-ip-tip${network?.sharedIpConflict ? ' conflict' : ''}`}>
-            {unassigned || network?.error || network?.sharedIpConflict ? (
+          <p className={`broker-ip-tip${network?.sharedIpConflict || networkFetchError ? ' conflict' : ''}`}>
+            {unassigned || network?.error || network?.sharedIpConflict || networkFetchError ? (
               <>
-                {unassigned ? 'A dedicated execution IP must be assigned to this account before connecting mStock.' : network?.error ?? `IP ${executionIp} is reserved by another workspace.`}{' '}
-                <button type="button" className="text-button" onClick={() => setTab('network')}>
-                  View IP setup &rarr;
-                </button>
+                {networkFetchError || (unassigned ? 'A dedicated execution IP must be assigned to this account before connecting mStock.' : network?.error ?? `IP ${executionIp} is reserved by another workspace.`)}{' '}
+                {networkFetchError ? (
+                  <button type="button" className="text-button" onClick={() => setSetupRevision(v => v + 1)}>
+                    Retry IP check &rarr;
+                  </button>
+                ) : (
+                  <button type="button" className="text-button" onClick={() => setTab('network')}>
+                    View IP setup &rarr;
+                  </button>
+                )}
               </>
             ) : (
               <>

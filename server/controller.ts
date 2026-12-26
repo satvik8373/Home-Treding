@@ -1,15 +1,15 @@
-import { directionOf, signFor, isBeyondEntry, sessionTotalPnl } from '../shared/strategy.ts'
+import { directionOf, signFor, sessionTotalPnlDiagnostic } from '../shared/strategy.ts'
 import type { StrategyDirection } from '../shared/strategy.ts'
 import { randomUUID } from 'node:crypto'
 import type { Activity, AppState, BrokerConnection, Candle, Mark, Mode, OrderAudit, OrderIntent, Reason, Side, TradingSession } from '../shared/model.ts'
 import { RULES } from '../shared/model.ts'
 import { freshMark } from '../shared/market.ts'
 import { BrokerError, INDEX_TOKEN, type TradingBroker, type MStock } from './broker.ts'
-import { applyFill, candleSignal, levels, observeReentry, orderQuantity, priceExitSignal, validCandle } from './strategy.ts'
+import { applyFill, candleSignal, isEntryReason, levels, orderQuantity, priceExitSignal, recordSameDayPrice, seedSameDayRange, selectMorning940Side } from './strategy.ts'
 import { completedBoundary, isTradingDay, istDate, istTime } from './time.ts'
 import type { Store } from './store.ts'
 import type { MarketFeed } from './feed.ts'
-import { DEFAULT_SETTINGS, SELL_DEFAULT_SETTINGS, BOTH_DEFAULT_SETTINGS, sameSettings, settingsFor, validateSettings, productFor, pnlClaimLimits } from '../shared/settings.ts'
+import { DEFAULT_SETTINGS, SELL_DEFAULT_SETTINGS, BOTH_DEFAULT_SETTINGS, entryModeOf, morningCloseRuleOf, sameSettings, settingsFor, validateSettings, productFor, pnlClaimLimits } from '../shared/settings.ts'
 import type { StrategySettings } from '../shared/settings.ts'
 import { rejectionSummary, matchesPositionRow, isNiftyDerivativePosition } from './orderIdentity.ts'
 
@@ -28,9 +28,13 @@ export class Controller {
   marks: Record<string, Mark> = {}
   busy = false
   onChange: () => void = () => {}
+  onSessionSnapshot: (session: TradingSession) => void = () => {}
   private connection: BrokerConnection = { phase: 'idle', message: 'Connect your mStock account.', checkedAt: null, nextRetryAt: null }
   private connectionAttempt = 0
   private connectionGeneration = 0
+  private transientDisconnect = false
+  private lastLowSaveAt = 0
+  private spotRefClose: number | null = null
   private restoring = false
   private verified = false
   private stopRequested = false
@@ -64,8 +68,14 @@ export class Controller {
   constructor(public broker: TradingBroker & Partial<Pick<MStock, 'login' | 'verify' | 'verifyAccount' | 'logout' | 'onAuthFailure' | 'setFetcher'>>,
     private store: Repository, public feed: Feed, private now = Date.now) {
     broker.onAuthFailure = () => {
-      this.verified = false; this.feed.close()
-      this.connection = { phase: 'rejected', message: 'mStock rejected the saved session or API key. Sign in again.', checkedAt: this.now(), nextRetryAt: null }
+      const at = this.now()
+      this.verified = false; this.transientDisconnect = false; this.feed.close()
+      if (this.session && (active(this.session) || hasExposure(this.session))) {
+        this.session.brokerDisconnectedAt = at
+        this.session.status = 'blocked'
+        this.note('Broker session rejected or expired. Reconnect mStock to resume monitoring or reconcile.', 'error')
+      }
+      this.connection = { phase: 'rejected', message: 'mStock rejected the saved session or API key. Sign in again.', checkedAt: at, nextRetryAt: null, disconnectedAt: at }
       this.onChange()
     }
     this.session = store.session()
@@ -84,6 +94,18 @@ export class Controller {
       if (previous && (mark.receivedAt < previous.receivedAt
         || mark.exchangeAt != null && previous.exchangeAt != null && mark.exchangeAt < previous.exchangeAt)) return
       this.marks[mark.token] = mark
+      // Track same-day intraday low/high strictly for the current trading day.
+      if (this.session) {
+        for (const side of SIDES) {
+          const leg = this.session.legs[side]
+          if (leg?.contract.token === mark.token && recordSameDayPrice(leg, mark.price, mark.receivedAt, this.session.date)) {
+            if (this.now() - this.lastLowSaveAt >= 10_000) {
+              this.lastLowSaveAt = this.now()
+              this.save()
+            }
+          }
+        }
+      }
       // Preserve a protective stop, P&L claim, or target touch even if the next price arrives while
       // another broker request is in flight. Entry decisions still require candles.
       if (this.session?.status === 'running' || this.session?.status === 'blocked' && hasExposure(this.session)) {
@@ -124,8 +146,15 @@ export class Controller {
   }
   private retryBrokerCheck() {
     this.verified = false
-    const delay = Math.min(60_000, 5000 * 2 ** Math.min(this.connectionAttempt++, 4))
-    this.connection = { phase: 'retrying', message: 'Broker verification is temporarily unavailable. Your saved token is retained; retrying automatically.', checkedAt: this.now(), nextRetryAt: this.now() + delay }
+    this.transientDisconnect = true
+    const at = this.now()
+    const attempt = ++this.connectionAttempt
+    const delay = Math.min(60_000, 5000 * 2 ** Math.min(attempt - 1, 4))
+    const disconnectedAt = this.connection.disconnectedAt ?? at
+    if (this.session && (active(this.session) || hasExposure(this.session))) {
+      this.session.brokerDisconnectedAt = disconnectedAt
+    }
+    this.connection = { phase: 'retrying', message: `Broker connection interrupted. Saved token retained; retrying automatically (attempt ${attempt}).`, checkedAt: at, nextRetryAt: at + delay, retryCount: attempt, disconnectedAt }
     this.onChange()
   }
   snapshot(csrf = ''): AppState {
@@ -144,6 +173,7 @@ export class Controller {
       if (serialized !== this.savedSession) {
         this.store.saveSession(this.session)
         this.savedSession = serialized // only suppress writes after a successful commit
+        try { this.onSessionSnapshot(this.session) } catch { /* memory sync never interrupts execution */ }
       }
     }
     this.onChange()
@@ -211,16 +241,36 @@ export class Controller {
       }
       if (generation !== this.connectionGeneration || this.broker.credentials !== saved) return
       this.verified = true; this.connectionAttempt = 0
-      this.connection = { phase: 'connected', message: 'Broker session verified. Market stream status is separate.', checkedAt: this.now(), nextRetryAt: null }
+      const wasTransient = this.transientDisconnect
+      this.transientDisconnect = false
+      this.connection = { phase: 'connected', message: 'Broker session verified. Market stream status is separate.', checkedAt: this.now(), nextRetryAt: null, retryCount: 0, disconnectedAt: null }
       this.subscribe()
-      if (this.session && ['armed', 'preparing', 'running'].includes(this.session.status) && this.session.date === istDate(this.now())
+      const today = istDate(this.now())
+      if (this.session && this.session.date !== today) {
+        if (hasExposure(this.session)) {
+          this.stopRequested = true
+          this.note('Previous trading day position detected — running automatic next-day square-off cleanup (no carry-forward).', 'error')
+          await this.reconcile()
+          return
+        }
+        if (active(this.session)) {
+          this.session.status = 'stopped'
+          this.session.brokerDisconnectedAt = null
+          this.note('Previous day session auto-closed (no carry-forward).')
+          return
+        }
+      }
+      if (this.session && (['armed', 'preparing', 'running'].includes(this.session.status) || wasTransient && this.session.status === 'blocked' && !this.session.pending) && this.session.date === today
         && this.now() < istTime(this.session.date, settingsFor(this.session).cutoff)) {
         if (this.session.mode === 'live' && !this.session.pending) {
           await this.checkPositions(false)
           if (!this.session.pnlVerified) { this.session.status = 'blocked'; this.note('Saved broker quantities do not match. Reconcile this same day-session before resuming.', 'error'); return }
         }
+        this.session.brokerDisconnectedAt = null
         this.session.status = this.session.legs.CE && this.session.legs.PE ? 'running' : 'armed'
-        this.note('Same day-session restored: original references, rules, trades, positions, entry counts and reset state retained. Unresolved orders reconcile before new actions.')
+        this.note(wasTransient
+          ? 'Broker connection recovered. Resuming today’s session safely with original references, trades and day-low tracking.'
+          : 'Same day-session restored: original references, rules, trades, positions, entry counts and reset state retained. Unresolved orders reconcile before new actions.')
         return
       }
       if (hasExposure(this.session)) await this.reconcile()
@@ -401,25 +451,30 @@ export class Controller {
     const spotBars = await this.broker.history(INDEX_TOKEN, 'NSE', session.date, now, false, true)
     const opening = spotBars.find(c => c.start === istTime(session.date, RULES.referenceStart))
     if (!opening) throw new Error('The official NIFTY opening candle is unavailable. Retry when broker history is ready.')
+    this.spotRefClose = opening.close
     const contracts = await this.broker.contracts(session.date, opening.close, true)
     const legs: TradingSession['legs'] = {}
+    const sessionSettings = settingsFor(session)
     for (const contract of contracts) {
       const preHistoryBoundary = completedBoundary(this.now())
       const bars = await this.broker.history(contract.token, 'NFO', session.date, this.now(), false, true)
       const reference = bars.find(c => c.start === opening.start)
       if (!reference) throw new Error(`The 09:15–09:20 ${contract.side} reference candle is unavailable. No levels were guessed.`)
       const seenEnd = Math.max(reference.end, bars.filter(bar => bar.end <= preHistoryBoundary).at(-1)?.end ?? reference.end)
-      legs[contract.side] = { contract, reference, ...levels(reference.close, settingsFor(session)), position: null, realized: 0,
+      legs[contract.side] = { contract, reference, ...levels(reference.close, sessionSettings), position: null, realized: 0,
         entries: 0, lastCandleEnd: seenEnd, exitReason: null }
       const leg = legs[contract.side]!
-      const past = bars.filter(bar => validCandle(bar) && bar.start >= istTime(session.date, RULES.referenceEnd) && bar.end <= leg.lastCandleEnd).sort((a, b) => a.end - b.end)
-      leg.firstSignalConsumed = past.some(bar => isBeyondEntry(bar.close, leg, settingsFor(session), true))
-      leg.reentryReady = leg.firstSignalConsumed && !!past.length && signFor(settingsFor(session)) * (past.at(-1)!.close - (directionOf(settingsFor(session)) === 'sell' ? leg.lower : leg.upper)) < 0
+      // Strictly seed same-day low/high from 09:15 IST onward (never previous day).
+      seedSameDayRange(leg, bars, session.date)
+      const decisionEnd = istTime(session.date, sessionSettings.decisionTime ?? '09:40')
+      if (seenEnd >= decisionEnd) leg.lastCandleEnd = Math.max(reference.end, decisionEnd - 5 * 60_000)
+      leg.firstSignalConsumed = false
+      leg.reentryReady = false
     }
     if (session.mode === 'live') await this.requireNoExistingNifty()
     session.legs = legs; session.atm = contracts[0].strike; session.expiry = contracts[0].expiry
     session.status = this.stopRequested ? 'stopping' : 'running'; this.save(); this.subscribe()
-    this.note('Reference closes locked. Waiting for the next completed five-minute candle.')
+    this.note(`09:20 levels captured (ATM ${contracts[0].strike}). Tracking same-day lows and waiting for ${sessionSettings.decisionTime ?? '09:40'} IST close.`)
   }
   private async requireNoExistingNifty(): Promise<void> {
     const positions = await this.broker.positions()
@@ -460,12 +515,13 @@ export class Controller {
     }
     this.lastPositionCheck = this.now(); this.save()
   }
-  private async submit(side: Side, reason: Reason): Promise<void> {
+  private async submit(side: Side, reason: Reason, directionOverride?: 'buy' | 'sell'): Promise<void> {
     const session = this.session!, leg = session.legs[side]!
     if (session.pending || this.now() < (this.backoff[side] ?? 0)) return
-    const buy = reason === 'BREAKOUT'
-    if (buy && (this.stopRequested || session.claimTriggered || session.status !== 'running' || !session.pnlVerified
-      || !settingsFor(session).enabledSides.includes(side) || this.now() >= istTime(session.date, settingsFor(session).cutoff))) return
+    const buy = isEntryReason(reason)
+    const manual = reason === 'MANUAL_ENTRY'
+    if (buy && (this.stopRequested || session.claimTriggered || !manual && (session.autoEntriesPaused || session.status !== 'running') || !session.pnlVerified
+      || !manual && !settingsFor(session).enabledSides.includes(side) || this.now() >= istTime(session.date, settingsFor(session).cutoff))) return
     const quantity = orderQuantity(leg, reason, settingsFor(session))
     if (quantity <= 0) return
     let mark = this.fresh(side)
@@ -492,14 +548,15 @@ export class Controller {
       this.note(`${side} entry waiting: ${this.quoteIssues[side] ?? 'no fresh official market price'}. Retrying for up to 90 seconds after the signal candle.`, this.quoteIssues[side] ? 'error' : 'info'); return
     }
     // Quote/position reads may finish after Stop, cutoff, logout or signal expiry.
-    if (buy && (!this.connected() || this.stopRequested || session.claimTriggered || session !== this.session || session.status !== 'running'
+    if (buy && (!this.connected() || this.stopRequested || session.claimTriggered || session !== this.session || !manual && session.status !== 'running'
       || this.now() >= istTime(session.date, settingsFor(session).cutoff)
-      || leg.pendingBreakout && this.now() - leg.pendingBreakout.candle.end > 90_000)) return
+      || !manual && leg.pendingBreakout && this.now() - leg.pendingBreakout.candle.end > 90_000)) return
     mark = this.fresh(side)
     const dir = directionOf(settingsFor(session))
+    const isMorning = entryModeOf(settingsFor(session)) === 'morning_940'
     const intentDirection: 'buy' | 'sell' = buy
-      ? (dir === 'both' ? (leg.pendingDirection ?? 'buy') : (dir === 'sell' ? 'sell' : 'buy'))
-      : (leg.position?.direction ?? (dir === 'sell' ? 'sell' : 'buy'))
+      ? (directionOverride ?? (isMorning ? 'buy' : dir === 'both' ? (leg.pendingDirection ?? 'buy') : (dir === 'sell' ? 'sell' : 'buy')))
+      : (leg.position?.direction ?? (isMorning ? 'buy' : dir === 'sell' ? 'sell' : 'buy'))
     const transaction = buy
       ? (intentDirection === 'sell' ? 'SELL' : 'BUY')
       : (intentDirection === 'sell' ? 'BUY' : 'SELL')
@@ -567,13 +624,165 @@ export class Controller {
       this.note('Pending order cancellation requested. Waiting for a terminal broker status.')
     }
   }
+  private recordIntervention(action: NonNullable<TradingSession['manualInterventions']>[number]['action'], detail: string, side?: Side) {
+    if (!this.session) return
+    this.session.manualInterventions ??= []
+    this.session.manualInterventions.push({ id: randomUUID(), at: this.now(), action, side, detail })
+    this.session.manualInterventions = this.session.manualInterventions.slice(-100)
+    this.save()
+  }
+  async manualAction(input: {
+    action: 'exit_leg' | 'switch_side' | 'force_entry' | 'override_levels' | 'pause_auto'
+    side?: Side
+    direction?: 'buy' | 'sell'
+    target1?: number | null
+    target2?: number | null
+    stopLoss?: number | null
+    paused?: boolean
+    confirmLive?: boolean
+  }): Promise<{ ok: true; detail: string }> {
+    return this.exclusive(async () => {
+      const session = this.session
+      if (!session) throw new Error('Start or restore a session before using manual controls.')
+      if (session.mode === 'live' && input.action !== 'pause_auto' && input.action !== 'override_levels') {
+        if (input.confirmLive !== true) throw new Error('Confirm live order before running a manual broker action.')
+      }
+      if (input.action === 'pause_auto') {
+        session.autoEntriesPaused = input.paused !== false
+        const detail = session.autoEntriesPaused ? 'Automatic entries paused by user for today.' : 'Automatic entries resumed by user.'
+        this.recordIntervention('pause_auto', detail)
+        this.note(detail)
+        return { ok: true, detail }
+      }
+      const side = input.side
+      if (side !== 'CE' && side !== 'PE') throw new Error('Choose CALL (CE) or PUT (PE).')
+      const leg = session.legs[side]
+      if (!leg) throw new Error(`${side} leg is not initialized yet. Wait for the 09:20 reference lock.`)
+      if (input.action === 'override_levels') {
+        const clean = (v: number | null | undefined, label: string) => {
+          if (v === undefined || v === null) return null
+          if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0 || v > 100000) throw new Error(`${label} must be a positive price or empty to clear.`)
+          return Math.round((v + Number.EPSILON) * 100) / 100
+        }
+        const target1 = clean(input.target1, 'Target 1')
+        const target2 = clean(input.target2, 'Target 2')
+        const stopLoss = clean(input.stopLoss, 'Stop loss')
+        leg.manualOverride = target1 == null && target2 == null && stopLoss == null ? null : { target1, target2, stopLoss, updatedAt: this.now() }
+        const detail = leg.manualOverride
+          ? `Manual levels set on ${side}: T1 ${target1 ?? 'auto'}, T2 ${target2 ?? 'auto'}, SL ${stopLoss ?? 'auto'}.`
+          : `Manual overrides cleared on ${side}; returned to configured rules.`
+        this.recordIntervention('override_levels', detail, side)
+        this.note(detail)
+        return { ok: true, detail }
+      }
+      if (session.pending) throw new Error('Wait for the pending order to finish before manual intervention.')
+      if (input.action === 'exit_leg') {
+        if (!leg.position) throw new Error(`No open ${side} position to exit.`)
+        session.autoEntriesPaused = true
+        leg.exitReason = 'MANUAL_EXIT'
+        await this.submit(side, 'MANUAL_EXIT')
+        const detail = leg.position ? `Manual exit requested for ${side} (awaiting confirmation/price).` : `Manually exited ${side}. Automatic entries paused for today.`
+        this.recordIntervention('exit_leg', detail, side)
+        return { ok: true, detail }
+      }
+      if (input.action === 'force_entry') {
+        if (leg.position) throw new Error(`${side} already has an open position.`)
+        if (this.now() >= istTime(session.date, settingsFor(session).cutoff)) throw new Error('Cannot enter after daily cutoff time.')
+        if (session.claimTriggered) throw new Error('P&L Claim closed today’s session.')
+        const dir: 'buy' | 'sell' = input.direction === 'sell' ? 'sell' : 'buy'
+        if (session.status !== 'running' && session.status !== 'stopped') throw new Error('Session must be running or stopped flat before manual entry.')
+        const prevStatus = session.status
+        session.status = 'running'
+        await this.submit(side, 'MANUAL_ENTRY', dir)
+        if (!leg.position && !session.pending) {
+          session.status = prevStatus
+          throw new Error(`${side} manual entry is waiting for a fresh market price. Retry once quotes arrive.`)
+        }
+        const detail = `Manual ${dir.toUpperCase()} entry submitted on ${side}.`
+        this.recordIntervention('force_entry', detail, side)
+        return { ok: true, detail }
+      }
+      // switch_side: close `side`, pause auto, open opposite side!
+      const opposite: Side = side === 'CE' ? 'PE' : 'CE'
+      const oppositeLeg = session.legs[opposite]
+      if (!oppositeLeg) throw new Error(`${opposite} leg is unavailable to switch into.`)
+      session.autoEntriesPaused = true
+      if (leg.position) {
+        leg.exitReason = 'MANUAL_SWITCH'
+        await this.submit(side, 'MANUAL_SWITCH')
+        if (session.pending || leg.position) {
+          const detail = `Manual switch paused after requesting exit on ${side}; confirm flat before entering ${opposite}.`
+          this.recordIntervention('switch_side', detail, side)
+          return { ok: true, detail }
+        }
+      }
+      if (oppositeLeg.position) throw new Error(`${opposite} already has an open position.`)
+      if (this.now() >= istTime(session.date, settingsFor(session).cutoff)) throw new Error(`Closed ${side}, but cannot enter ${opposite} after cutoff.`)
+      await this.submit(opposite, 'MANUAL_ENTRY', input.direction === 'sell' ? 'sell' : 'buy')
+      const detail = oppositeLeg.position
+        ? `Manually switched from ${side} to ${opposite}. Automatic entries paused for today.`
+        : `Closed ${side}; ${opposite} entry waiting for fresh market price.`
+      this.recordIntervention('switch_side', detail, opposite)
+      return { ok: true, detail }
+    })
+  }
+  async updateCurrentProtection(input: {
+    pnlGuardEnabled?: boolean
+    profitClaimInr?: number
+    lossClaimInr?: number
+    stopLossPoints?: number
+    disableCandleExit?: boolean
+  }): Promise<StrategySettings> {
+    return this.exclusive(async () => {
+      const base = this.session ? settingsFor(this.session) : this.preferences
+      const merged = validateSettings({
+        ...base,
+        ...(input.pnlGuardEnabled !== undefined ? { pnlGuardEnabled: input.pnlGuardEnabled } : {}),
+        ...(input.profitClaimInr !== undefined ? { profitClaimInr: input.profitClaimInr } : {}),
+        ...(input.lossClaimInr !== undefined ? { lossClaimInr: input.lossClaimInr } : {}),
+        ...(input.stopLossPoints !== undefined ? { stopLossPoints: input.stopLossPoints } : {}),
+        ...(input.disableCandleExit !== undefined ? { disableCandleExit: input.disableCandleExit } : {}),
+      })
+      if (this.session) {
+        this.session.settings = {
+          ...settingsFor(this.session),
+          pnlGuardEnabled: merged.pnlGuardEnabled,
+          profitClaimInr: merged.profitClaimInr,
+          lossClaimInr: merged.lossClaimInr,
+          stopLossPoints: merged.stopLossPoints,
+          disableCandleExit: merged.disableCandleExit,
+        }
+        this.session.claimWarning = null
+        this.recordIntervention('update_protection', `Protection updated for active session: P&L Claim ${merged.pnlGuardEnabled ? 'ON' : 'OFF'} (+₹${merged.profitClaimInr ?? 0} / −₹${merged.lossClaimInr ?? 0}), SL ${merged.stopLossPoints ?? 0} pts, Candle exit ${merged.disableCandleExit ? 'OFF' : 'ON'}.`)
+        this.note('Today’s protection & P&L Claim settings updated without altering references or trade history.')
+      }
+      const key = directionOf(merged) === 'sell' ? 'strategy:settings:sell' : directionOf(merged) === 'both' ? 'strategy:settings:both' : 'strategy:settings'
+      this.store.put?.(key, merged)
+      if (directionOf(merged) === 'sell') this.sellPreferences = merged
+      else if (directionOf(merged) === 'both') this.bothPreferences = merged
+      else this.preferences = merged
+      this.onChange()
+      return structuredClone(merged)
+    })
+  }
   private checkPnlClaim(session: TradingSession | null): 'PROFIT_CLAIM' | 'LOSS_CLAIM' | null {
     if (!session) return null
     if (session.claimTriggered) return session.claimTriggered
     const limits = pnlClaimLimits(settingsFor(session))
-    if (!limits.enabled) return null
-    const total = sessionTotalPnl(session, this.marks, this.now(), 5000)
-    if (total == null) return null
+    if (!limits.enabled) {
+      if (session.claimWarning) { session.claimWarning = null; this.save() }
+      return null
+    }
+    const diag = sessionTotalPnlDiagnostic(session, this.marks, this.now(), 5000)
+    if (diag.total == null) {
+      const warning = diag.reason === 'unverified'
+        ? 'P&L Claim paused: broker position quantities need verification.'
+        : `P&L Claim waiting for fresh ${diag.staleSides.join(' + ')} market price.`
+      if (session.claimWarning !== warning) { session.claimWarning = warning; this.save() }
+      return null
+    }
+    if (session.claimWarning) session.claimWarning = null
+    const total = diag.total
     const hit: 'PROFIT_CLAIM' | 'LOSS_CLAIM' | null =
       limits.profitClaimInr > 0 && total >= limits.profitClaimInr
         ? 'PROFIT_CLAIM'
@@ -623,7 +832,11 @@ export class Controller {
       try {
         if (!this.connected()) throw new Error('Broker session unavailable. Reconnect the same account to continue monitoring.')
         const now = this.now()
-        if (istDate(now) !== session.date || now >= istTime(session.date, settingsFor(session).cutoff) || this.stopRequested || session.claimTriggered) session.status = 'stopping'
+        const isPreviousDay = istDate(now) !== session.date
+        if (isPreviousDay && hasExposure(session)) {
+          this.note('Previous trading day position detected — executing automatic next-day square-off cleanup (no carry-forward).', 'error')
+        }
+        if (isPreviousDay || now >= istTime(session.date, settingsFor(session).cutoff) || this.stopRequested || session.claimTriggered) session.status = 'stopping'
         if (session.pending) {
           if (now - this.lastPendingAttempt >= 250) await this.resolvePending()
           return
@@ -635,7 +848,7 @@ export class Controller {
         if (session.status === 'stopping') {
           this.refreshQuotes()
           for (const side of SIDES) if (session.legs[side]?.position) {
-            await this.submit(side, session.claimTriggered ?? (this.stopRequested ? 'MANUAL_STOP' : 'SESSION_END'))
+            await this.submit(side, session.claimTriggered ?? (isPreviousDay ? 'SESSION_END' : this.stopRequested ? 'MANUAL_STOP' : 'SESSION_END'))
             if (session.pending) return
           }
           if (!hasExposure(session)) this.finishStopped(session)
@@ -671,7 +884,7 @@ export class Controller {
         for (const side of SIDES) {
           const leg = session.legs[side]!, mark = this.fresh(side)
           const priceReason = mark ? priceExitSignal(leg, mark.price, settingsFor(session), this.now()) : null
-          const reason = priceReason === 'STOP_LOSS' && (!leg.exitReason || ['TARGET_1', 'TARGET_2'].includes(leg.exitReason)) ? priceReason : leg.exitReason || priceReason
+          const reason = session.claimTriggered && leg.position ? session.claimTriggered : priceReason === 'STOP_LOSS' && (!leg.exitReason || ['TARGET_1', 'TARGET_2'].includes(leg.exitReason)) ? priceReason : leg.exitReason || priceReason
           if (reason) {
             leg.exitReason = reason; this.save(); await this.submit(side, reason)
             if (session.pending) return
@@ -699,9 +912,18 @@ export class Controller {
         }
         this.evaluateCandles()
       } catch (error) {
-        if (!(error instanceof PositionReadError)) session.status = 'blocked'
-        this.retryAt = this.now() + 5000
-        this.note(error instanceof Error ? error.message : 'The broker operation failed. Reconcile before continuing.', 'error')
+        const isTransient = error instanceof PositionReadError
+          || error instanceof BrokerError && !error.definitive && !error.authentication
+          || error instanceof Error && /timeout|timed out|ECONNRESET|ENOTFOUND|fetch failed|network/i.test(error.message)
+        if (isTransient) {
+          if (!(error instanceof PositionReadError)) this.retryBrokerCheck()
+          this.retryAt = this.now() + 5000
+          this.note(error instanceof Error ? `${error.message} Retrying automatically.` : 'Temporary broker disconnect. Retrying automatically.', 'error')
+        } else {
+          session.status = 'blocked'
+          this.retryAt = this.now() + 5000
+          this.note(error instanceof Error ? error.message : 'The broker operation failed. Reconcile before continuing.', 'error')
+        }
       } finally { this.save(); this.pumpTask = null }
     })
     return this.pumpTask
@@ -775,45 +997,108 @@ export class Controller {
       await this.exclusive(async () => {
         if (this.session !== session || session.status !== 'running' || session.pending || this.stopRequested || session.claimTriggered
           || this.now() >= istTime(session.date, settingsFor(session).cutoff)) return
+        const sessionSettings = settingsFor(session)
+        // Always refresh same-day low/high strictly from current-day candles.
+        for (const { side, bars } of fetched) {
+          const leg = session.legs[side]
+          if (leg) seedSameDayRange(leg, bars, session.date)
+        }
         const actions: Array<{ side: Side; signal: 'BREAKOUT' | 'LOWER_CLOSE' | 'UPPER_CLOSE' }> = []
+        const decisionEnd = istTime(session.date, sessionSettings.decisionTime ?? '09:40')
+        // Capture each leg's decision close independently so staggered CE/PE fetches never drop a side.
+        for (const { side, bars } of fetched) {
+          const leg = session.legs[side]
+          const dBar = bars.find(b => b.end === decisionEnd)
+          if (leg && dBar && leg.decisionClose == null) {
+            leg.decisionClose = dBar.close
+            leg.decisionEvaluatedAt = this.now()
+          }
+        }
+        if (!session.morningDecision && !session.autoEntriesPaused && boundary >= decisionEnd && session.legs.CE && session.legs.PE) {
+          const ceClose = session.legs.CE.decisionClose
+          const peClose = session.legs.PE.decisionClose
+          if (ceClose != null && peClose != null) {
+            const ceBar = fetched.find(f => f.side === 'CE')?.bars.find(b => b.end === decisionEnd)
+              ?? { start: decisionEnd - 5 * 60_000, end: decisionEnd, open: ceClose, high: ceClose, low: ceClose, close: ceClose }
+            const peBar = fetched.find(f => f.side === 'PE')?.bars.find(b => b.end === decisionEnd)
+              ?? { start: decisionEnd - 5 * 60_000, end: decisionEnd, open: peClose, high: peClose, low: peClose, close: peClose }
+            let spotDecisionClose: number | null = null
+            if (morningCloseRuleOf(sessionSettings) === 'spot_above_920') {
+              try {
+                const spotBars = await this.broker.history(INDEX_TOKEN, 'NSE', session.date, this.now(), false, true)
+                if (this.spotRefClose == null) this.spotRefClose = spotBars.find(b => b.start === istTime(session.date, RULES.referenceStart))?.close ?? null
+                spotDecisionClose = spotBars.find(b => b.end === decisionEnd)?.close ?? null
+              } catch { spotDecisionClose = null }
+            }
+            const pick = selectMorning940Side({
+              settings: sessionSettings,
+              ceRefClose: session.legs.CE.reference.close,
+              peRefClose: session.legs.PE.reference.close,
+              ceClose,
+              peClose,
+              spotRefClose: this.spotRefClose,
+              spotClose: spotDecisionClose,
+            })
+            session.morningDecision = {
+              date: session.date,
+              time: sessionSettings.decisionTime ?? '09:40',
+              rule: morningCloseRuleOf(sessionSettings),
+              selectedSide: pick.selectedSide,
+              spotRefClose: this.spotRefClose,
+              spotDecisionClose,
+              ceRefClose: session.legs.CE.reference.close,
+              ceDecisionClose: ceClose,
+              peRefClose: session.legs.PE.reference.close,
+              peDecisionClose: peClose,
+              explanation: pick.explanation,
+              evaluatedAt: this.now(),
+            }
+            session.decisionAudit ??= []
+            for (const side of SIDES) {
+              const chosen = pick.selectedSide === side
+              const bar = side === 'CE' ? ceBar : peBar
+              const leg = session.legs[side]!
+              leg.lastDecision = { candle: bar, evaluatedAt: this.now(), signal: chosen ? 'BREAKOUT' : null, explanation: pick.explanation }
+              session.decisionAudit.push({ side, ...leg.lastDecision })
+              leg.lastCandleEnd = Math.max(leg.lastCandleEnd, bar.end)
+            }
+            if (pick.selectedSide && sessionSettings.enabledSides.includes(pick.selectedSide) && !session.legs[pick.selectedSide]!.position) {
+              if (this.now() - decisionEnd <= 90_000) {
+                const chosenLeg = session.legs[pick.selectedSide]!
+                chosenLeg.pendingBreakout = { candle: pick.selectedSide === 'CE' ? ceBar : peBar, evaluatedAt: this.now() }
+                chosenLeg.pendingDirection = 'buy'
+                actions.push({ side: pick.selectedSide, signal: 'BREAKOUT' })
+                this.note(pick.explanation)
+              } else {
+                this.note(`${pick.explanation} Decision candle was older than 90s; no late entry placed. Use Manual Entry if needed.`)
+              }
+            } else {
+              this.note(pick.explanation)
+            }
+          }
+        }
+        // Check optional protective candle exits (when disableCandleExit is false) for any open positions.
         for (const { side, bars } of fetched) {
           const leg = session.legs[side]!
-          if (leg.lastCandleEnd >= boundary) continue
+          if (!leg.position || sessionSettings.disableCandleExit !== false || leg.lastCandleEnd >= boundary) continue
           const unseen = bars.filter(c => c.end <= boundary && c.end > leg.lastCandleEnd).sort((a, b) => a.end - b.end)
-          if (!leg.position && (leg.entries > 0 || leg.firstSignalConsumed)) {
-            // Older saved sessions have no gate metadata: infer the last full exit while flat and fail closed without one.
-            if (leg.entries > 0) leg.lastExitAt ??= session.trades.findLast(trade => trade.side === side && (trade.transaction === 'SELL' || trade.transaction === 'BUY') && trade.reason !== 'BREAKOUT')?.at ?? this.now()
-            for (const bar of unseen) {
-              observeReentry(leg, bar, this.now(), settingsFor(session))
-              if (bar !== unseen.at(-1) && validCandle(bar) && isBeyondEntry(bar.close, leg, settingsFor(session))) leg.reentryReady = false
+          const exitBar = unseen.find(c => ['LOWER_CLOSE', 'UPPER_CLOSE'].includes(candleSignal(leg, c, this.now(), session.date, sessionSettings) ?? ''))
+          if (exitBar) {
+            const sig = candleSignal(leg, exitBar, this.now(), session.date, sessionSettings)
+            if (sig === 'LOWER_CLOSE' || sig === 'UPPER_CLOSE') {
+              leg.exitReason = sig
+              leg.lastCandleEnd = exitBar.end
+              actions.push({ side, signal: sig })
             }
+          } else if (unseen.length) {
+            leg.lastCandleEnd = unseen.at(-1)!.end
           }
-          // A delayed history response may contain several closes. Preserve the
-          // first protective exit even if a later candle recovered above lower.
-          // Flat legs still consider only the latest close, never replay entries.
-          const candle = (leg.position ? unseen.find(c => ['LOWER_CLOSE', 'UPPER_CLOSE'].includes(candleSignal(leg, c, this.now(), session.date, settingsFor(session)) ?? '')) : null) ?? unseen.at(-1)
-          if (!candle) continue
-          const signal = candleSignal(leg, candle, this.now(), session.date, settingsFor(session))
-          if (!leg.position && validCandle(candle) && isBeyondEntry(candle.close, leg, settingsFor(session), true)) {
-            leg.firstSignalConsumed = true; leg.reentryReady = false
-            if (signal === 'BREAKOUT' && this.now() - candle.end <= 90_000) {
-              leg.pendingBreakout = { candle, evaluatedAt: this.now() }
-            }
-          }
-          leg.lastDecision = { candle, evaluatedAt: this.now(), signal, explanation: signal === 'BREAKOUT' ? leg.entries > 0 ? directionOf(settingsFor(session)) === 'both' ? 'A post-exit reset was followed by a breakout.' : directionOf(settingsFor(session)) === 'sell' ? 'A post-exit close above the fixed lower breakout was followed by a later close below it.' : 'A post-exit close below the fixed breakout level was followed by a later close above it.' : 'Completed close reached the breakout level while flat.' : signal === 'UPPER_CLOSE' ? 'Completed close rose above the upper exit while short.' : signal === 'LOWER_CLOSE' ? 'Completed close fell below the lower exit while holding units.' : leg.position ? 'No completed-candle lower exit. Fresh-price targets remain monitored.' : !settingsFor(session).enabledSides.includes(side) ? 'Leg disabled in this session settings.' : settingsFor(session).maxEntriesPerLeg && leg.entries >= settingsFor(session).maxEntriesPerLeg ? 'Configured entry limit reached.' : (leg.entries > 0 || leg.firstSignalConsumed) && !leg.reentryReady ? directionOf(settingsFor(session)) === 'both' ? 'Fresh-cross gate locked: waiting for a completed close inside the channel.' : directionOf(settingsFor(session)) === 'sell' ? 'Fresh-cross gate locked: waiting for a completed close above the original lower breakout, then a later close below it.' : 'Fresh-cross gate locked: waiting for a completed close below the original breakout level, then a later close above it.' : this.now() - candle.end > 90_000 ? 'Candle too old for a new entry.' : 'Completed close did not meet the entry rule.' }
-          session.decisionAudit ??= []
-          session.decisionAudit.push({ side, ...leg.lastDecision })
-          leg.lastCandleEnd = candle.end
-          if (signal === 'LOWER_CLOSE' || signal === 'UPPER_CLOSE') leg.exitReason = signal
-          if (signal) actions.push({ side, signal })
         }
         this.save()
-        // Process exits first, then entries; each leg's decision is already saved
-        // so one live pending acknowledgement never starves the other leg's signal.
         actions.sort((a, b) => Number(a.signal === 'BREAKOUT') - Number(b.signal === 'BREAKOUT'))
         for (const { side, signal } of actions) {
           if (session.pending || this.stopRequested || session.claimTriggered || session !== this.session || session.status !== 'running'
-            || this.now() >= istTime(session.date, settingsFor(session).cutoff)) break
+            || this.now() >= istTime(session.date, sessionSettings.cutoff)) break
           await this.submit(side, signal)
         }
       })

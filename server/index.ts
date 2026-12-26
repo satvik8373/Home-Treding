@@ -57,7 +57,6 @@ const workspaces = multiuser ? new Workspaces(data, process.env.N009_GATEWAY_SEC
 const store = workspaces ? null : new Store(data);
 const feed = workspaces ? null : new MarketFeed();
 const controller = store && feed ? new Controller(new MStock(), store, feed) : null;
-if (controller && process.env.N009_ISOLATED_ENGINE === 'true') controller.execution = { kind: 'hosted-paper', liveExecution: false, reason: 'This is an isolated development engine. Use the Google account workspace for shared production execution.' };
 const app = workspaces?.app ?? createApp(controller!, root, port, store!);
 const server = app.listen(port, host, () =>
   console.log(`NIFTY 009: http://127.0.0.1:${port}`),

@@ -19,6 +19,9 @@ export type Reason =
   | "PROFIT_CLAIM"
   | "LOSS_CLAIM"
   | "MANUAL_STOP"
+  | "MANUAL_EXIT"
+  | "MANUAL_SWITCH"
+  | "MANUAL_ENTRY"
   | "SESSION_END";
 export interface Candle {
   start: number;
@@ -50,6 +53,35 @@ export interface Position {
   target1Remaining: number;
   entryQuantity: number;
   direction?: 'buy' | 'sell';
+  entryDayLow?: number | null;
+  entryDecisionClose?: number | null;
+}
+export interface LegManualOverride {
+  target1?: number | null;
+  target2?: number | null;
+  stopLoss?: number | null;
+  updatedAt: number;
+}
+export interface MorningDecision {
+  date: string;
+  time: string;
+  rule: string;
+  selectedSide: Side | null;
+  spotRefClose?: number | null;
+  spotDecisionClose?: number | null;
+  ceRefClose?: number | null;
+  ceDecisionClose?: number | null;
+  peRefClose?: number | null;
+  peDecisionClose?: number | null;
+  explanation: string;
+  evaluatedAt: number;
+}
+export interface ManualIntervention {
+  id: string;
+  at: number;
+  action: 'exit_leg' | 'switch_side' | 'force_entry' | 'override_levels' | 'pause_auto' | 'update_protection';
+  side?: Side;
+  detail: string;
 }
 export interface Leg {
   lastDecision?: { candle: Candle; evaluatedAt: number; signal: 'BREAKOUT' | 'LOWER_CLOSE' | 'UPPER_CLOSE' | null; explanation: string };
@@ -67,6 +99,13 @@ export interface Leg {
   exitReason: Exclude<Reason, "BREAKOUT"> | null;
   pendingDirection?: 'buy' | 'sell' | null;
   pendingBreakout?: { candle: Candle; evaluatedAt: number } | null;
+  dayLow?: number | null;
+  dayLowAt?: number | null;
+  dayLowDate?: string | null;
+  dayHigh?: number | null;
+  decisionClose?: number | null;
+  decisionEvaluatedAt?: number | null;
+  manualOverride?: LegManualOverride | null;
 }
 export interface OrderIntent {
   product?: import('./settings.ts').BrokerProduct;
@@ -133,6 +172,11 @@ export interface TradingSession {
   claimTriggered?: 'PROFIT_CLAIM' | 'LOSS_CLAIM';
   claimPnl?: number;
   claimAt?: number;
+  claimWarning?: string | null;
+  morningDecision?: MorningDecision | null;
+  manualInterventions?: ManualIntervention[];
+  autoEntriesPaused?: boolean;
+  brokerDisconnectedAt?: number | null;
   trades: Trade[];
   activity: Activity[];
 }
@@ -141,6 +185,8 @@ export interface BrokerConnection {
   message: string;
   checkedAt: number | null;
   nextRetryAt: number | null;
+  retryCount?: number;
+  disconnectedAt?: number | null;
 }
 export interface BrokerStatus {
   linked?: { account: string; name: string; totpRenewal: boolean } | null;

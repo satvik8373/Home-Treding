@@ -1,6 +1,5 @@
-import { BookOpen, Check, Clock, Target } from 'lucide-react'
+import { BookOpen, Clock, Target } from 'lucide-react'
 import type { StrategyDirection } from '../../shared/strategy'
-import { directionOf } from '../../shared/strategy'
 import { targetLabel } from '../../shared/targets'
 import { productFor, pnlClaimLimits } from '../../shared/settings'
 import type { StrategySettings } from '../../shared/settings'
@@ -16,86 +15,50 @@ interface StrategyTopBarProps {
   onRules?: () => void
 }
 
-const DIRECTIONS: { key: StrategyDirection; label: string; desc: string }[] = [
-  { key: 'buy', label: '009 BUY', desc: 'Breakout Buy' },
-  { key: 'sell', label: '009 SELL', desc: 'Option Sell' },
-  { key: 'both', label: '009 BOTH', desc: 'Dual Buy & Sell' },
-]
-
 export function StrategyTopBar({
   settings,
   session,
-  locked,
-  working,
-  direction,
-  onDirectionChange,
   onRules,
 }: StrategyTopBarProps) {
-  const currentDir = direction ?? directionOf(settings)
+  const claim = pnlClaimLimits(settings)
+  const claimLabel = claim.enabled
+    ? [
+        claim.profitClaimInr > 0 ? `+₹${claim.profitClaimInr.toLocaleString('en-IN')}` : null,
+        claim.lossClaimInr > 0 ? `−₹${claim.lossClaimInr.toLocaleString('en-IN')}` : null,
+      ].filter(Boolean).join(' / ')
+    : null
 
   return (
-    <div className="strategy-top-hub" aria-label="Strategy selection and focus parameters">
-      {/* 1. Top Strategy Direction Pill Buttons (High Focus) */}
-      <div className="strategy-direction-pills" role="radiogroup" aria-label="Strategy Direction">
-        {DIRECTIONS.map((item) => {
-          const isActive = currentDir === item.key
-          return (
-            <button
-              key={item.key}
-              type="button"
-              role="radio"
-              aria-checked={isActive}
-              disabled={locked || !!working}
-              className={`strategy-dir-btn ${isActive ? 'active' : ''}`}
-              title={
-                locked
-                  ? 'Stop and flatten session before switching strategy'
-                  : `Select ${item.label} (${item.desc})`
-              }
-              onClick={() => onDirectionChange?.(item.key)}
-            >
-              <span className="dir-btn-label">{item.label}</span>
-              {isActive && <Check size={12} strokeWidth={3} className="dir-check-icon" />}
-            </button>
-          )
-        })}
-      </div>
-
-      {/* 2. Key Strategy Parameters Chips Strip */}
+    <div className="strategy-top-hub" aria-label="Strategy parameters">
       <div className="strategy-focus-chips">
-        <span className="focus-chip" title="Atm strike automatically resolved at 09:20 IST">
-          <strong>ATM</strong> {session?.atm?.toLocaleString('en-IN') ?? 'Auto (09:20)'}
+        <span className="focus-chip" title="ATM strike locked at 09:20 IST">
+          <strong>ATM</strong> {session?.atm?.toLocaleString('en-IN') ?? '09:20'}
+        </span>
+        <span className="focus-chip" title="Decision candle time">
+          <Clock size={11} />
+          <strong>Decision</strong> {settings.decisionTime ?? '09:40'}
         </span>
         <span className="focus-chip" title="Order quantity and product type">
           <strong>Size</strong> {settings.entryLots} lots · {productFor(settings)}
         </span>
-        <span className="focus-chip" title="Trading window cutoff time">
-          <Clock size={11} />
-          <strong>Cutoff</strong> {settings.cutoff}
-        </span>
-        <span className="focus-chip" title="Profit target levels">
+        <span className="focus-chip" title="Profit targets">
           <Target size={11} />
           <strong>Targets</strong> {settings.target1Lots ? targetLabel(settings, 1) : 'T1 Skip'} / {targetLabel(settings, 2)}
         </span>
-        {(() => {
-          const claim = pnlClaimLimits(settings)
-          if (!claim.enabled) return null
-          const label = [
-            claim.profitClaimInr > 0 ? `+₹${claim.profitClaimInr.toLocaleString('en-IN')}` : null,
-            claim.lossClaimInr > 0 ? `−₹${claim.lossClaimInr.toLocaleString('en-IN')}` : null,
-          ].filter(Boolean).join(' / ')
-          return (
-            <span className="focus-chip" title="Session P&L Claim auto-stop protection">
-              <strong>Claim</strong> {label}
-            </span>
-          )
-        })()}
+        <span className="focus-chip" title="Fixed daily exit time">
+          <strong>Exit</strong> {settings.cutoff}
+        </span>
+        {claimLabel && (
+          <span className="focus-chip" title="Session P&L Claim protection">
+            <strong>Claim</strong> {claimLabel}
+          </span>
+        )}
         {onRules && (
           <button
             type="button"
             className="focus-rules-btn"
             onClick={onRules}
-            title="Inspect complete strategy rules"
+            title="View trading rules"
           >
             <BookOpen size={12} />
             <span>Rules</span>

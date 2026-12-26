@@ -19,6 +19,7 @@ import { ExecutionNetwork, observeExecutionIPv4 } from './setup.ts';
 import { createEgressAgent, createProxyFetcher } from './proxy.ts';
 import { Analytics, analyticsFilters } from './analytics.ts';
 import type { AnalyticsRepository } from './analytics.ts';
+import { StrategyInsights } from './insights.ts';
 import { dailyScope } from './backup/dailyArchives.ts';
 import { firestoreClient } from './backup/accountSync.ts';
 
@@ -78,6 +79,8 @@ export function createApp(
   const historyWorkspace = historyDirectory && /^[a-f0-9]{64}$/.test(basename(historyDirectory)) ? basename(historyDirectory) : 'owner';
   const analytics = new Analytics(repository as AnalyticsRepository, () => controller.session, () => controller.persistence?.(), Date.now,
     historyDirectory && process.env.N009_FIREBASE_PROJECT_ID ? session => firestoreClient(historyWorkspace).load(dailyScope(historyWorkspace, session.date)) : undefined);
+  const insights = new StrategyInsights(historyDirectory, repository as AnalyticsRepository, () => controller.session, Date.now);
+  controller.onSessionSnapshot = (session) => { try { insights.recordSession(session) } catch { /* never interrupt engine */ } };
   const charts = new MarketCharts(controller.broker as MStock, () => ({
     connected: controller.connected(),
     account: controller.broker.credentials?.account ?? null,
@@ -436,6 +439,29 @@ export function createApp(
   app.post("/api/strategy/reconcile", async (_req, res) => {
     await controller.reconcile();
     res.json({ ok: true });
+  });
+  app.post('/api/strategy/manual', async (req, res) => {
+    const result = await controller.manualAction(req.body ?? {});
+    res.json(result);
+  });
+  app.post('/api/strategy/protection', async (req, res) => {
+    const saved = await controller.updateCurrentProtection(req.body ?? {});
+    res.json({ saved });
+  });
+  app.get('/api/insights', (req, res) => {
+    const mode = req.query.mode === 'paper' || req.query.mode === 'live' ? req.query.mode : undefined;
+    res.json(insights.analyze(mode));
+  });
+  app.post('/api/insights/memory', (req, res) => {
+    const date = field(req.body, 'date', 10);
+    const note = typeof req.body?.note === 'string' ? req.body.note : '';
+    const extra = {
+      spotRefClose: typeof req.body?.spotRefClose === 'number' ? req.body.spotRefClose : undefined,
+      ceDayLow: typeof req.body?.ceDayLow === 'number' ? req.body.ceDayLow : undefined,
+      peDayLow: typeof req.body?.peDayLow === 'number' ? req.body.peDayLow : undefined,
+    };
+    const entry = insights.saveNote(date, note, extra);
+    res.json({ entry });
   });
   for (const kind of ['trades', 'orders'] as const) {
     app.get(`/api/${kind}.csv`, (_req, res) => {
