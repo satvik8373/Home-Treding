@@ -54,6 +54,7 @@ export class Controller {
   private quoteIssues: Partial<Record<Side, string>> = {}
   private lastPositionCheck = 0
   private lastHistoryAttempt = 0
+  private prepareEmptyAttempts = 0
   private historyInFlight = false
   private lastPendingAttempt = 0
   private backoff: Partial<Record<Side, number>> = {}
@@ -407,6 +408,7 @@ export class Controller {
       this.stopRequested = false
       this.recentFills = {}
       this.repumpPending = false
+      this.prepareEmptyAttempts = 0
       this.session!.status = 'armed'
       // A restart never backfills entry signals from earlier candles.
       for (const side of SIDES) if (this.session!.legs[side]) this.session!.legs[side]!.lastCandleEnd = completedBoundary(now)
@@ -861,10 +863,20 @@ export class Controller {
         }
         if (session.status === 'armed' && now >= istTime(session.date, RULES.referenceEnd)) {
           if (!session.legs.CE || !session.legs.PE) {
-            try { await this.prepare() }
+            try { await this.prepare(); this.prepareEmptyAttempts = 0 }
             catch (error) {
+              const message = error instanceof Error ? error.message : 'Reference candles are delayed. Retrying.'
+              if (/no candle array|opening candle is unavailable/i.test(message)) {
+                this.prepareEmptyAttempts++
+                if (this.prepareEmptyAttempts >= 6) {
+                  this.prepareEmptyAttempts = 0
+                  session.status = 'stopped'
+                  this.note('No official 09:15–09:20 candle available after 6 attempts (possible NSE market holiday). Session stopped; restart if market is open.')
+                  return
+                }
+              }
               session.status = 'armed'; this.retryAt = this.now() + 5000
-              this.note(error instanceof Error ? error.message : 'Reference candles are delayed. Retrying.', 'error')
+              this.note(message, 'error')
             }
           }
           else { session.status = 'running'; this.subscribe(); this.note('Monitoring resumed with the locked reference candles.') }
