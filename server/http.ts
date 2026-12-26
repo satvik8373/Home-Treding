@@ -23,6 +23,8 @@ import { StrategyInsights } from './insights.ts';
 import { dailyScope } from './backup/dailyArchives.ts';
 import { firestoreClient } from './backup/accountSync.ts';
 import { ENGINE_VERSION } from '../shared/version.ts';
+import { readDiskHealth } from './diskHealth.ts';
+import type { MultiEngine } from './multiEngine.ts';
 
 export interface AppNetworkOptions {
   conflictCheck?: (observedIp: string | null, routeUrl: string | null) => boolean;
@@ -31,6 +33,7 @@ export interface AppNetworkOptions {
   applyEgress?: (routeUrl: string | null) => void;
   allowPrivateProxy?: boolean;
   onSetupReady?: (controls: { setEgressRoute: (routeUrl: string | null, ipv4?: string) => void }) => void;
+  multiEngine?: MultiEngine;
 }
 
 export function createApp(
@@ -164,7 +167,9 @@ export function createApp(
       next,
     ),
   );
-  app.get("/api/state", (_req, res) => res.json(controller.snapshot(csrf)));
+  const multi = appNetwork?.multiEngine;
+  const snapshot = () => (multi ? multi.snapshot(csrf) : controller.snapshot(csrf));
+  app.get("/api/state", (_req, res) => res.json(snapshot()));
   app.get('/api/setup/network', async (_req, res) => res.json(await setup.read()));
   app.post('/api/setup/network', (req, res) => res.json(setup.save(req.body)));
   app.post('/api/setup/ip', async (req, res) => {
@@ -223,7 +228,7 @@ export function createApp(
     res.json(await accountDiagnostics.read());
   });
   app.get("/api/health", (_req, res) =>
-    res.json({ ok: true, service: "nifty-009", serverId: process.env.N009_SERVER_ID === 'oracle' ? 'oracle' : 'aws', version: ENGINE_VERSION }),
+    res.json({ ok: true, service: "nifty-009", serverId: process.env.N009_SERVER_ID === 'oracle' ? 'oracle' : 'aws', version: ENGINE_VERSION, disk: readDiskHealth(historyDirectory ?? root) }),
   );
   app.get("/api/backtest/dates", (_req, res) =>
     res.json({ dates: backtests.dates() }),
@@ -346,7 +351,7 @@ export function createApp(
   app.get("/api/events", (req, res) => {
     res.set({ "Content-Type": "text/event-stream", Connection: "keep-alive" });
     res.flushHeaders();
-    res.write(`data: ${JSON.stringify(controller.snapshot())}\n\n`);
+    res.write(`data: ${JSON.stringify(snapshot())}\n\n`);
     subscribers.add(res);
     const heartbeat = setInterval(() => res.write(": heartbeat\n\n"), 15_000);
     req.on("close", () => {
@@ -355,11 +360,11 @@ export function createApp(
     });
   });
   let sendTimer: ReturnType<typeof setTimeout> | null = null;
-  controller.onChange = () => {
+  const publishChange = () => {
     if (sendTimer) return;
     sendTimer = setTimeout(() => {
       sendTimer = null;
-      const event = `data: ${JSON.stringify(controller.snapshot())}\n\n`;
+      const event = `data: ${JSON.stringify(snapshot())}\n\n`;
       for (const res of subscribers)
         if (!res.write(event)) {
           subscribers.delete(res);
@@ -367,6 +372,8 @@ export function createApp(
         }
     }, 150);
   };
+  controller.onChange = publishChange;
+  if (multi) multi.onChange = publishChange;
   let loginAttempts: number[] = [];
   const field = (body: unknown, key: string, max = 256): string => {
     if (!body || typeof body !== "object" || Array.isArray(body))
@@ -430,23 +437,34 @@ export function createApp(
       throw new Error("Confirm live orders before starting.");
     const direction = req.body.strategy ?? 'buy';
     if (!['buy', 'sell', 'both'].includes(direction)) throw new Error('Choose the Buy, Sell, or Both strategy.');
-    await controller.start(mode as "paper" | "live", direction);
+    if (multi) await multi.start(mode as "paper" | "live", direction);
+    else await controller.start(mode as "paper" | "live", direction);
     res.status(202).json({ ok: true });
   });
-  app.post("/api/strategy/stop", async (_req, res) => {
-    await controller.stop();
+  app.post("/api/strategy/stop", async (req, res) => {
+    const raw = req.body?.strategy;
+    const direction = raw === 'buy' || raw === 'sell' || raw === 'both' || raw === 'all' ? raw : undefined;
+    if (multi) await multi.stop(direction);
+    else await controller.stop();
     res.status(202).json({ ok: true });
   });
-  app.post("/api/strategy/reconcile", async (_req, res) => {
-    await controller.reconcile();
+  app.post("/api/strategy/reconcile", async (req, res) => {
+    const raw = req.body?.strategy;
+    const direction = raw === 'buy' || raw === 'sell' || raw === 'both' ? raw : undefined;
+    if (multi) await multi.reconcile(direction);
+    else await controller.reconcile();
     res.json({ ok: true });
   });
   app.post('/api/strategy/manual', async (req, res) => {
-    const result = await controller.manualAction(req.body ?? {});
+    const raw = req.body?.strategy;
+    const direction = raw === 'buy' || raw === 'sell' || raw === 'both' ? raw : undefined;
+    const result = multi ? await multi.manualAction(req.body ?? {}, direction) : await controller.manualAction(req.body ?? {});
     res.json(result);
   });
   app.post('/api/strategy/protection', async (req, res) => {
-    const saved = await controller.updateCurrentProtection(req.body ?? {});
+    const raw = req.body?.strategy;
+    const direction = raw === 'buy' || raw === 'sell' || raw === 'both' ? raw : undefined;
+    const saved = multi ? await multi.updateCurrentProtection(req.body ?? {}, direction) : await controller.updateCurrentProtection(req.body ?? {});
     res.json({ saved });
   });
   app.get('/api/insights', (req, res) => {
@@ -465,8 +483,11 @@ export function createApp(
     res.json({ entry });
   });
   for (const kind of ['trades', 'orders'] as const) {
-    app.get(`/api/${kind}.csv`, (_req, res) => {
-      const report = kind === 'trades' ? tradesReport(controller.session) : ordersReport(controller.session);
+    app.get(`/api/${kind}.csv`, (req, res) => {
+      const strat = req.query.strategy;
+      const picked = strat === 'buy' || strat === 'sell' || strat === 'both' ? strat : undefined;
+      const targetSession = multi && picked ? multi.sessionFor(picked) : controller.session;
+      const report = kind === 'trades' ? tradesReport(targetSession) : ordersReport(targetSession);
       res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${report.filename}"` }).send(report.body);
     });
   }

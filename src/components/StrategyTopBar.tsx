@@ -9,6 +9,7 @@ import type { TradingSession } from '../../shared/model'
 interface StrategyTopBarProps {
   settings: StrategySettings
   session?: TradingSession | null
+  sessions?: Partial<Record<StrategyDirection, TradingSession | null>>
   locked: boolean
   working: string
   direction?: StrategyDirection | null
@@ -22,10 +23,22 @@ const DIRECTIONS: { key: StrategyDirection; label: string; desc: string }[] = [
   { key: 'both', label: '009 BOTH', desc: 'Dual Buy & Sell' },
 ]
 
+function slotBadge(s?: TradingSession | null): { label: string; isLive: boolean; isErr: boolean } | null {
+  if (!s) return null
+  if (s.status === 'blocked') return { label: 'ERR', isLive: s.mode === 'live', isErr: true }
+  if (s.mode === 'live' && ['armed', 'preparing', 'running', 'stopping'].includes(s.status)) {
+    return { label: 'LIVE', isLive: true, isErr: false }
+  }
+  if (s.status === 'running') return { label: 'RUN', isLive: false, isErr: false }
+  if (s.status === 'armed' || s.status === 'preparing') return { label: 'ARM', isLive: false, isErr: false }
+  if (s.status === 'stopping') return { label: 'STOP', isLive: false, isErr: false }
+  return null
+}
+
 export function StrategyTopBar({
   settings,
   session,
-  locked,
+  sessions,
   working,
   direction,
   onDirectionChange,
@@ -42,26 +55,39 @@ export function StrategyTopBar({
 
   return (
     <div className="strategy-top-hub" aria-label="Strategy selection and focus parameters">
-      {/* 1. Top Strategy Direction Pill Buttons */}
+      {/* 1. Top Strategy Direction Pill Buttons (always clickable for concurrent Paper engines) */}
       <div className="strategy-direction-pills" role="radiogroup" aria-label="Strategy Direction">
         {DIRECTIONS.map((item) => {
           const isActive = currentDir === item.key
+          const badge = slotBadge(sessions?.[item.key])
           return (
             <button
               key={item.key}
               type="button"
               role="radio"
               aria-checked={isActive}
-              disabled={locked || !!working}
+              disabled={!!working}
               className={`strategy-dir-btn ${isActive ? 'active' : ''}`}
-              title={
-                locked
-                  ? 'Stop and flatten session before switching strategy'
-                  : `Select ${item.label} (${item.desc})`
-              }
+              title={`Select ${item.label} (${item.desc})${badge ? ` · ${badge.label}` : ''}`}
               onClick={() => onDirectionChange?.(item.key)}
             >
               <span className="dir-btn-label">{item.label}</span>
+              {badge && (
+                <span
+                  style={{
+                    fontSize: badge.isLive ? '11px' : '10px',
+                    fontWeight: 700,
+                    padding: badge.isLive ? '2px 7px' : '1px 5px',
+                    borderRadius: '4px',
+                    marginLeft: '4px',
+                    background: badge.isLive ? '#dc2626' : badge.isErr ? '#fee2e2' : '#f1f5f9',
+                    color: badge.isLive ? '#ffffff' : badge.isErr ? '#dc2626' : badge.label === 'RUN' ? '#16a34a' : '#475569',
+                    border: badge.isLive ? '1px solid #b91c1c' : '1px solid #e2e8f0',
+                  }}
+                >
+                  {badge.label}
+                </span>
+              )}
               {isActive && <Check size={12} strokeWidth={3} className="dir-check-icon" />}
             </button>
           )

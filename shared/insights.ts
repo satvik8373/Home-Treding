@@ -49,6 +49,16 @@ export interface SuggestionItem {
   evidence?: string
 }
 
+export interface StrategyBreakdownStats {
+  sessions: number
+  closedCycles: number
+  winRate: number | null
+  profitFactor: number | null
+  grossPnl: number | null
+  targetExits: number
+  stopLossExits: number
+}
+
 export interface InsightsReport {
   generatedAt: number
   memoryPath: string
@@ -69,6 +79,7 @@ export interface InsightsReport {
     cePnl: number
     pePnl: number
   }
+  byStrategy?: Record<'buy' | 'sell' | 'both', StrategyBreakdownStats>
   dailySuggestions: SuggestionItem[]
   historySuggestions: SuggestionItem[]
   recentMemory: MemoryDayEntry[]

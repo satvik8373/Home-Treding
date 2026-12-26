@@ -209,6 +209,8 @@ export interface AppState {
   serverTime: number;
   broker: BrokerStatus;
   session: TradingSession | null;
+  sessions?: Partial<Record<'buy' | 'sell' | 'both', TradingSession | null>>;
+  feedStale?: boolean;
   marks: Record<string, Mark>;
   busy: boolean;
 }

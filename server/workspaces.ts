@@ -8,6 +8,7 @@ import { Store } from './store.ts'
 import { MStock } from './broker.ts'
 import { MarketFeed } from './feed.ts'
 import { Controller } from './controller.ts'
+import { MultiEngine } from './multiEngine.ts'
 import { createApp } from './http.ts'
 import { createAccountSync } from './backup/accountSync.ts'
 import type { AccountSync } from './backup/accountSync.ts'
@@ -15,6 +16,7 @@ import { createHistorySync } from './backup/dailyArchives.ts'
 import { observeExecutionIPv4, publicIPv4 } from './setup.ts'
 import { createEgressAgent, createProxyFetcher, validateEgressRoute } from './proxy.ts'
 import { ENGINE_VERSION } from '../shared/version.ts'
+import { readDiskHealth } from './diskHealth.ts'
 
 export interface Workspace {
   historySync?: ReturnType<typeof createHistorySync>
@@ -55,9 +57,11 @@ export const createWorkspace: WorkspaceFactory = (directory, context) => {
   const historySync = createHistorySync(directory)
   store.onDurableChange = () => { sync?.request(); historySync?.request() }
   const broker = new MStock()
-  const controller = new Controller(broker, store, feed)
+  const multiEngine = new MultiEngine(broker, store, feed)
+  const controller = multiEngine.primary
   let controls: { setEgressRoute: (routeUrl: string | null, ipv4?: string) => void } | undefined
   const app = createApp(controller, process.cwd(), 4310, store, undefined, sharedNetworkObserver, {
+    multiEngine,
     conflictCheck: context?.conflictCheck,
     dedicatedRouteRequired: context?.dedicatedRouteRequired,
     manageAssignment: context?.manageAssignment,
@@ -68,8 +72,8 @@ export const createWorkspace: WorkspaceFactory = (directory, context) => {
     onSetupReady: (ready) => { controls = ready },
   })
   if (sync || historySync) {
-    controller.persistence = () => ({ ...(sync?.state ?? { firestore: 'unconfigured' as const, lastSyncedAt: null }), historyFirestore: historySync?.state.firestore ?? 'unconfigured', historyLastSyncedAt: historySync?.state.lastSyncedAt ?? null })
-    for (const writer of [sync, historySync]) if (writer) { writer.onStatus = () => controller.onChange(); writer.request() }
+    multiEngine.persistence = () => ({ ...(sync?.state ?? { firestore: 'unconfigured' as const, lastSyncedAt: null }), historyFirestore: historySync?.state.firestore ?? 'unconfigured', historyLastSyncedAt: historySync?.state.lastSyncedAt ?? null })
+    for (const writer of [sync, historySync]) if (writer) { writer.onStatus = () => multiEngine.onChange(); writer.request() }
   }
   return {
     controller,
@@ -127,7 +131,7 @@ export class Workspaces {
       if (this.closing) return void res.status(503).json({ error: 'Engine maintenance in progress. Retry shortly.' })
       if (req.path === '/api/health' && req.method === 'GET') {
         const serverId = process.env.N009_SERVER_ID === 'oracle' ? 'oracle' : 'aws'
-        return void res.json({ ok: true, service: 'nifty-009', workspaceIsolation: true, serverId, version: ENGINE_VERSION })
+        return void res.json({ ok: true, service: 'nifty-009', workspaceIsolation: true, serverId, version: ENGINE_VERSION, disk: readDiskHealth(this.data) })
       }
       try {
         const workspace = await this.get(identity.tenant, req.method === 'GET' && req.path === '/api/setup/network')

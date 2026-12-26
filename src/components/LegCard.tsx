@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { positionPnl, effectiveStopPrice } from '../../shared/strategy'
+import { positionPnl, effectiveStopPrice, directionOf } from '../../shared/strategy'
 import { resolveTarget, targetLabel } from '../../shared/targets'
 import { ArrowDownLeft, ArrowUpRight } from 'lucide-react'
 import type { Leg, Mark, Side, TradingSession } from '../../shared/model'
@@ -8,6 +8,16 @@ import { money, price } from '../lib/format'
 import { DEFAULT_SETTINGS } from '../../shared/settings'
 import type { StrategySettings } from '../../shared/settings'
 import type { useDashboard } from '../hooks/useDashboard'
+
+export function confirmManualAction(
+  session: Pick<TradingSession, 'mode' | 'settings'> | null | undefined,
+  actionLabel: string,
+  confirmFn: (message: string) => boolean = msg => typeof window === 'undefined' ? true : window.confirm(msg),
+): boolean {
+  if (!session || session.mode !== 'live') return true
+  const dir = directionOf(session.settings).toUpperCase()
+  return confirmFn(`${actionLabel} LIVE ${dir}?`)
+}
 
 export function LegCard({
   side,
@@ -18,6 +28,7 @@ export function LegCard({
   session,
   online = false,
   working = '',
+  feedStale = false,
   action,
 }: {
   side: Side
@@ -28,6 +39,7 @@ export function LegCard({
   session?: TradingSession | null
   online?: boolean
   working?: string
+  feedStale?: boolean
   action?: ReturnType<typeof useDashboard>['action']
 }) {
   const fresh = freshMark(mark, now)
@@ -64,8 +76,10 @@ export function LegCard({
   async function submitOverride(event: React.FormEvent) {
     event.preventDefault()
     if (!action) return
+    if (!confirmManualAction(session, `Override T1 / T2 / SL on ${side}`)) return
     const parse = (raw: string) => raw.trim() === '' ? null : Number(raw)
     await action('/api/strategy/manual', {
+      strategy: directionOf(session?.settings ?? settings),
       action: 'override_levels',
       side,
       target1: parse(t1Draft),
@@ -99,9 +113,24 @@ export function LegCard({
           </div>
         </div>
 
-        <span className={`tag ${position ? 'positive' : ''}`}>
-          {position ? 'Long' : leg ? 'Watching' : 'Waiting'}
-        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          {session && ['armed', 'preparing', 'running', 'stopping'].includes(session.status) && (
+            <span
+              className="tag"
+              style={{
+                background: feedStale ? '#fee2e2' : '#f1f5f9',
+                color: feedStale ? '#dc2626' : '#16a34a',
+                border: '1px solid #e2e8f0',
+                fontSize: '10px',
+              }}
+            >
+              {feedStale ? 'Feed stale' : 'Feed OK'}
+            </span>
+          )}
+          <span className={`tag ${position ? 'positive' : ''}`}>
+            {position ? 'Long' : leg ? 'Watching' : 'Waiting'}
+          </span>
+        </div>
       </div>
 
       <div className="leg-price-row">
@@ -169,7 +198,10 @@ export function LegCard({
                   className="button secondary"
                   style={{ padding: '4px 10px', fontSize: '11px' }}
                   disabled={!canManual}
-                  onClick={() => void action('/api/strategy/manual', { action: 'exit_leg', side, confirmLive: session.mode === 'live' }, `exit-${side}`)}
+                  onClick={() => {
+                    if (!confirmManualAction(session, `Exit ${side} position on`)) return
+                    void action('/api/strategy/manual', { strategy: directionOf(session.settings), action: 'exit_leg', side, confirmLive: session.mode === 'live' }, `exit-${side}`)
+                  }}
                 >
                   Exit {side}
                 </button>
@@ -178,7 +210,10 @@ export function LegCard({
                   className="button secondary"
                   style={{ padding: '4px 10px', fontSize: '11px' }}
                   disabled={!canManual}
-                  onClick={() => void action('/api/strategy/manual', { action: 'switch_side', side, confirmLive: session.mode === 'live' }, `switch-${side}`)}
+                  onClick={() => {
+                    if (!confirmManualAction(session, `Switch ${side} to ${side === 'CE' ? 'PE' : 'CE'} on`)) return
+                    void action('/api/strategy/manual', { strategy: directionOf(session.settings), action: 'switch_side', side, confirmLive: session.mode === 'live' }, `switch-${side}`)
+                  }}
                 >
                   Switch to {side === 'CE' ? 'PE' : 'CE'}
                 </button>
@@ -189,7 +224,10 @@ export function LegCard({
                 className="button secondary"
                 style={{ padding: '4px 10px', fontSize: '11px' }}
                 disabled={!canManual || !!session.claimTriggered}
-                onClick={() => void action('/api/strategy/manual', { action: 'force_entry', side, direction: 'buy', confirmLive: session.mode === 'live' }, `buy-${side}`)}
+                onClick={() => {
+                  if (!confirmManualAction(session, `Manual Buy ${side} on`)) return
+                  void action('/api/strategy/manual', { strategy: directionOf(session.settings), action: 'force_entry', side, direction: 'buy', confirmLive: session.mode === 'live' }, `buy-${side}`)
+                }}
               >
                 Manual Buy {side}
               </button>

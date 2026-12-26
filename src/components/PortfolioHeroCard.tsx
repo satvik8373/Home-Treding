@@ -24,6 +24,9 @@ type Props = {
   openPnl?: number | null
   realized?: number | null
   positions?: Side[]
+  activeCount?: number
+  liveStrategyLabel?: string | null
+  feedStale?: boolean
 }
 
 export function PortfolioHeroCard({
@@ -45,6 +48,9 @@ export function PortfolioHeroCard({
   openPnl,
   realized,
   positions = [],
+  activeCount = 0,
+  liveStrategyLabel = null,
+  feedStale = false,
 }: Props) {
   const shownMode = locked ? session!.mode : mode
   const local = new Date(now + 330 * 60_000)
@@ -153,12 +159,23 @@ export function PortfolioHeroCard({
           </div>
         )}
 
+        {feedStale && locked && (
+          <div className="hero-limit-notice" role="status">
+            <AlertCircle size={13} />
+            <span>Feed stale (&gt;30s without tick). New entries paused; monitoring existing positions only.</span>
+          </div>
+        )}
+
         <div className="hero-actions-row neo-actions-row">
           {locked ? (
             <button
               className="hero-action-btn btn-danger"
               disabled={!online || !!working || session?.status === 'stopping'}
-              onClick={() => void action('/api/strategy/stop', {}, 'stop')}
+              onClick={() => {
+                const dir = directionOf(settings)
+                if (shownMode === 'live' && typeof window !== 'undefined' && !window.confirm(`Stop & square off LIVE ${dir.toUpperCase()} strategy?`)) return
+                void action('/api/strategy/stop', { strategy: dir }, 'stop')
+              }}
             >
               <Square size={13} fill="currentColor" />
               <span>{working === 'stop' || session?.status === 'stopping' ? 'Closing…' : 'Square Off & Stop'}</span>
@@ -178,6 +195,22 @@ export function PortfolioHeroCard({
             >
               <Play size={13} fill="currentColor" />
               <span>{working === 'start' ? 'Starting…' : resumeDay ? 'Resume Session' : 'Start Strategy'}</span>
+            </button>
+          )}
+          {activeCount > 1 && (
+            <button
+              className="hero-action-btn btn-danger"
+              disabled={!online || !!working}
+              onClick={() => {
+                const msg = liveStrategyLabel
+                  ? `Stop all ${activeCount} active strategies? This includes LIVE ${liveStrategyLabel.toUpperCase()}!`
+                  : `Stop all ${activeCount} active Paper strategies?`
+                if (typeof window !== 'undefined' && !window.confirm(msg)) return
+                void action('/api/strategy/stop', { strategy: 'all' }, 'stop-all')
+              }}
+            >
+              <Square size={13} fill="currentColor" />
+              <span>{working === 'stop-all' ? 'Stopping All…' : `Stop All (${activeCount})`}</span>
             </button>
           )}
 

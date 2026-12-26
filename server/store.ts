@@ -74,6 +74,14 @@ export class Store {
   session(): TradingSession | null {
     return this.get<TradingSession>("session");
   }
+  loadSessionSlot(direction: StrategyDirection): TradingSession | null {
+    const slot = this.get<TradingSession>(`session:slot:${direction}`);
+    if (slot) return slot;
+    // Backward compatibility: migrate existing single-session pointer into its matching direction slot.
+    const legacy = this.session();
+    if (legacy && directionOf(legacy.settings) === direction) return legacy;
+    return null;
+  }
   loadSession(
     account: string,
     date: string,
@@ -91,6 +99,7 @@ export class Store {
       this.put("session", value);
       this.put(`session:history:${value.id}`, value);
       const dir = directionOf(value.settings);
+      this.put(`session:slot:${dir}`, value);
       const suffix = dir === 'sell' ? ':sell' : dir === 'both' ? ':both' : '';
       this.put(`session:${value.date}:${value.account}:${value.mode}${suffix}`, value);
       this.db.exec("COMMIT");

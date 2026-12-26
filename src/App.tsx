@@ -159,14 +159,23 @@ export default function App() {
   const engineSession = data?.session,
     broker = data?.broker,
     connected = !!broker?.connected
-  const engineLocked =
-    !!engineSession &&
-    (['armed', 'preparing', 'running', 'stopping'].includes(engineSession.status) ||
-      !!engineSession.pending ||
-      Object.values(engineSession.legs).some((leg) => !!leg?.position))
-  const chosenDirection = engineLocked
-    ? directionOf(engineSession?.settings)
-    : selectedDirection ?? directionOf(engineSession?.settings)
+  const chosenDirection = selectedDirection ?? directionOf(engineSession?.settings)
+  const slotSession = data?.sessions?.[chosenDirection]
+  const session =
+    slotSession !== undefined
+      ? slotSession ?? undefined
+      : engineSession && directionOf(engineSession.settings) === chosenDirection
+        ? engineSession
+        : undefined
+  const activeCount = (['buy', 'sell', 'both'] as StrategyDirection[]).filter(dir => {
+    const s = data?.sessions?.[dir] ?? (engineSession && directionOf(engineSession.settings) === dir ? engineSession : null)
+    return !!s && (['armed', 'preparing', 'running', 'stopping'].includes(s.status) || !!s.pending || Object.values(s.legs).some(l => !!l?.position))
+  }).length
+  const liveStrategyLabel = (['buy', 'sell', 'both'] as StrategyDirection[]).find(dir => {
+    const s = data?.sessions?.[dir] ?? (engineSession && directionOf(engineSession.settings) === dir ? engineSession : null)
+    return !!s && s.mode === 'live' && (['armed', 'preparing', 'running', 'stopping'].includes(s.status) || !!s.pending || Object.values(s.legs).some(l => !!l?.position))
+  }) ?? null
+  const feedStale = data?.feedStale === true
   const selectedSettings =
     data?.strategyProfiles?.[chosenDirection] ??
     (chosenDirection === 'sell'
@@ -174,12 +183,14 @@ export default function App() {
       : chosenDirection === 'both'
         ? BOTH_DEFAULT_SETTINGS
         : data?.savedSettings ?? DEFAULT_SETTINGS)
-  const session =
-    engineSession && directionOf(engineSession.settings) === chosenDirection ? engineSession : undefined
   const running = !!session && ['armed', 'preparing', 'running', 'stopping'].includes(session.status)
   const sides: Side[] = ['CE', 'PE']
   const positions = sides.filter((side) => !!session?.legs[side]?.position)
-  const locked = engineLocked
+  const locked =
+    !!session &&
+    (['armed', 'preparing', 'running', 'stopping'].includes(session.status) ||
+      !!session.pending ||
+      Object.values(session.legs).some((leg) => !!leg?.position))
   const dayLocked =
     !!session &&
     session.date === new Date(now + 330 * 60_000).toISOString().slice(0, 10) &&
@@ -448,6 +459,7 @@ export default function App() {
             <StrategyTopBar
               settings={locked || dayLocked ? settingsFor(session) : selectedSettings}
               session={session}
+              sessions={data?.sessions}
               locked={locked}
               working={working}
               direction={chosenDirection}
@@ -478,6 +490,9 @@ export default function App() {
               openPnl={openPnl}
               realized={realized}
               positions={positions}
+              activeCount={activeCount}
+              liveStrategyLabel={liveStrategyLabel}
+              feedStale={feedStale}
             />
 
             {/* Strategy Positions (10-day-old CALL & PUT LegCard containers) */}
@@ -500,6 +515,7 @@ export default function App() {
                     session={session}
                     online={online}
                     working={working}
+                    feedStale={feedStale}
                     action={action}
                   />
                 ))}

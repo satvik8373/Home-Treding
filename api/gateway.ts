@@ -10,7 +10,7 @@ import { createFirestoreRegistryFromEnv, resolveServerAssignment } from '../clou
 import type { RegistryStore, ServerId } from '../cloud-runtime/registry.mjs'
 
 interface ServerTarget { id: ServerId; origin: URL; secret: string }
-interface ServerHealthState { status: 'up' | 'down' | 'unknown'; downSince: string | null; checkedAt: string | null; version: string | null; workspaceIsolation: boolean | null; latencyMs: number | null }
+interface ServerHealthState { status: 'up' | 'down' | 'unknown'; downSince: string | null; checkedAt: string | null; version: string | null; workspaceIsolation: boolean | null; latencyMs: number | null; disk: { usedPercent: number; freeBytes: number; totalBytes: number; warning: boolean } | null }
 
 function validateOrigin(raw: string): URL {
   const url = new URL(raw)
@@ -51,8 +51,8 @@ const READONLY_ALLOWED_QUERIES: Record<string, Set<string>> = {
   state: new Set(),
   analytics: new Set(['from', 'to', 'mode', 'strategy', 'product', 'group']),
   'history/orders-trades': new Set(['mode', 'from', 'to', 'sessionId']),
-  'trades.csv': new Set(),
-  'orders.csv': new Set(),
+  'trades.csv': new Set(['strategy']),
+  'orders.csv': new Set(['strategy']),
   'market/chart': new Set(['symbol']),
   insights: new Set(['mode']),
 }
@@ -103,7 +103,7 @@ export function createGateway(
 ) {
   const rateBuckets = new Map<string, { count: number; resetAt: number }>()
   const serverHealth = new Map<ServerId, ServerHealthState>()
-  const recordHealth = (id: ServerId, up: boolean, version: string | null = null, workspaceIsolation: boolean | null = null, latencyMs: number | null = null) => {
+  const recordHealth = (id: ServerId, up: boolean, version: string | null = null, workspaceIsolation: boolean | null = null, latencyMs: number | null = null, disk: ServerHealthState['disk'] = null) => {
     const nowIso = new Date().toISOString()
     const prev = serverHealth.get(id)
     serverHealth.set(id, {
@@ -113,6 +113,7 @@ export function createGateway(
       version: up ? version : (prev?.version ?? null),
       workspaceIsolation: up ? workspaceIsolation : null,
       latencyMs,
+      disk: up ? disk : (prev?.disk ?? null),
     })
   }
   const consumeRate = (bucketKey: string, max: number): number => {
@@ -174,10 +175,11 @@ export function createGateway(
           recordHealth(target.id, false, null, null, latencyMs)
           return { ok: false as const, headers, status: 503, error: 'Engine temporarily unavailable. Please try again later.' }
         }
-        const proof = await capability.json() as { workspaceIsolation?: unknown; version?: unknown }
+        const proof = await capability.json() as { workspaceIsolation?: unknown; version?: unknown; disk?: ServerHealthState['disk'] }
         const version = typeof proof?.version === 'string' ? proof.version : null
         const isolated = proof?.workspaceIsolation === true
-        recordHealth(target.id, true, version, isolated, latencyMs)
+        const disk = proof?.disk && typeof proof.disk.usedPercent === 'number' ? proof.disk : null
+        recordHealth(target.id, true, version, isolated, latencyMs, disk)
         if (workspaceId !== 'owner' && !isolated) {
           return { ok: false as const, headers, status: 503, error: 'Separate user workspaces are not available on this engine.' }
         }
@@ -230,6 +232,7 @@ export function createGateway(
           version: h?.version ?? null,
           workspaceIsolation: h?.workspaceIsolation ?? null,
           latencyMs: h?.latencyMs ?? null,
+          disk: h?.disk ?? null,
           activeUsers: registryCounts[target.id].active,
           disabledUsers: registryCounts[target.id].disabled,
         }

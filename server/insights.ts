@@ -4,6 +4,7 @@ import type { TradingSession } from '../shared/model.ts'
 import type { InsightsReport, MarketRegime, MemoryDayEntry, StrategyMemory, SuggestionItem } from '../shared/insights.ts'
 import { cycles, summarize } from '../shared/analytics.ts'
 import { entryModeOf, settingsFor } from '../shared/settings.ts'
+import { directionOf } from '../shared/strategy.ts'
 import { sameDayLow } from './strategy.ts'
 import type { BacktestRepository } from './backtest/service.ts'
 import type { SessionHistory } from './sessionHistory.ts'
@@ -328,6 +329,25 @@ export class StrategyInsights {
       }
     }
 
+    const computeBreakdown = (dir: 'buy' | 'sell' | 'both') => {
+      const subset = sessions.filter(s => directionOf(s.settings) === dir)
+      const subClosed = subset.flatMap(s => summarize(s).realizedGross == null ? [] : cycles(s))
+      const subWins = subClosed.filter(c => c.pnl > 0)
+      const subLosses = subClosed.filter(c => c.pnl < 0)
+      const subLossSum = Math.abs(subLosses.reduce((sum, c) => sum + c.pnl, 0))
+      const subWinSum = subWins.reduce((sum, c) => sum + c.pnl, 0)
+      const subTrades = subset.flatMap(s => s.trades)
+      return {
+        sessions: subset.length,
+        closedCycles: subClosed.length,
+        winRate: subClosed.length ? round2(subWins.length / subClosed.length * 100) : null,
+        profitFactor: subLossSum > 0 ? round2(subWinSum / subLossSum) : null,
+        grossPnl: subset.length ? round2(subClosed.reduce((sum, c) => sum + c.pnl, 0)) : null,
+        targetExits: subTrades.filter(t => t.reason === 'TARGET_1' || t.reason === 'TARGET_2').length,
+        stopLossExits: subTrades.filter(t => t.reason === 'STOP_LOSS').length,
+      }
+    }
+
     return {
       generatedAt: this.now(),
       memoryPath: this.memoryPath,
@@ -347,6 +367,11 @@ export class StrategyInsights {
         manualExits,
         cePnl,
         pePnl,
+      },
+      byStrategy: {
+        buy: computeBreakdown('buy'),
+        sell: computeBreakdown('sell'),
+        both: computeBreakdown('both'),
       },
       dailySuggestions,
       historySuggestions,

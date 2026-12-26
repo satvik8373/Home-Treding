@@ -29,6 +29,7 @@ export class Controller {
   busy = false
   onChange: () => void = () => {}
   onSessionSnapshot: (session: TradingSession) => void = () => {}
+  isEntryFeedBlocked?: () => boolean
   private connection: BrokerConnection = { phase: 'idle', message: 'Connect your mStock account.', checkedAt: null, nextRetryAt: null }
   private connectionAttempt = 0
   private connectionGeneration = 0
@@ -516,6 +517,10 @@ export class Controller {
     this.lastPositionCheck = this.now(); this.save()
   }
   private async submit(side: Side, reason: Reason, directionOverride?: 'buy' | 'sell'): Promise<void> {
+    if (reason === 'BREAKOUT' && this.isEntryFeedBlocked?.()) {
+      this.note(`${side} new entry skipped: Feed stale (>30s without tick). Monitoring existing positions only.`, 'error')
+      return
+    }
     const session = this.session!, leg = session.legs[side]!
     if (session.pending || this.now() < (this.backoff[side] ?? 0)) return
     const buy = isEntryReason(reason)
