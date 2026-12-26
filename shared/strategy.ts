@@ -3,10 +3,6 @@ import { freshMark } from './market.ts'
 import type { StrategySettings } from './settings.ts'
 import { settingsFor } from './settings.ts'
 export type StrategyDirection = 'buy' | 'sell' | 'both'
-export type StrategyVersion = '1.0' | '1.1'
-export const versionOf = (settings?: Pick<StrategySettings, 'version'> | null): StrategyVersion => settings?.version === '1.1' ? '1.1' : '1.0'
-/** V1.1 buy-only guardrails; V1.0 never reads these. */
-export const V11_BUY = { minBreakoutPoints: 5, minBreakoutPercent: 2, entryStopPoints: 20, maxEntriesPerLeg: 2, entryCutoff: '14:30', maxChasePoints: 40, trailPoints: 10, minBodyRatio: 0.5 } as const
 export const directionOf = (settings?: Pick<StrategySettings, 'direction'> | null): StrategyDirection =>
   settings?.direction === 'sell' ? 'sell' : settings?.direction === 'both' ? 'both' : 'buy'
 
@@ -19,10 +15,9 @@ export function positionPnl(position: Position, premium: number, settings?: Pick
   return signFor(settings, position.direction) * (premium - position.average) * position.quantity
 }
 
-export const strategyName = (settings?: Pick<StrategySettings, 'direction' | 'version'> | StrategyDirection | null) => {
+export const strategyName = (settings?: Pick<StrategySettings, 'direction'> | StrategyDirection | null) => {
   const dir = typeof settings === 'string' ? settings : directionOf(settings)
-  const base = dir === 'sell' ? '009 Breakout – Sell' : dir === 'both' ? '009 Breakout – Both (Buy & Sell)' : '009 Breakout – Buy'
-  return typeof settings === 'object' && settings && versionOf(settings) === '1.1' ? `${base} · V1.1` : base
+  return dir === 'sell' ? '009 Breakout – Sell' : dir === 'both' ? '009 Breakout – Both (Buy & Sell)' : '009 Breakout – Buy'
 }
 
 export const entryTransaction = (settings?: Pick<StrategySettings, 'direction'>, directionOverride?: 'buy' | 'sell') => {

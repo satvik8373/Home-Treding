@@ -15,15 +15,6 @@ Broker product is selectable per Buy/Sell profile: **Day Trade (MIS)** or **Carr
 
 CE/PE independently run karenge; dono open ho sakte hain. Entry/Lower exit completed candle CLOSE par, targets fresh live prices par evaluate honge. Actual broker lot size aur confirmed fills use karo; duplicate orders mat bhejo.
 
-## Version selector: V1.0 / V1.1
-
-Top bar mein Buy/Sell/Both ke saath **V1.0 / V1.1** select kar sakte ho. Selection per-direction saved settings mein rehta hai, next trading day apply hota hai, new backtests turant use karte hain.
-
-- **V1.0:** Upar wali original rules bilkul unchanged (default).
-- **V1.1 (buy leg only; Sell unchanged):** Breakout Upper = max(0.09% level, reference +5 points, reference +2%); breakout candle strong body (body/range >= 50%, close >= open); reference +40 se upar chase entry nahi; 14:30 IST ke baad fresh entry nahi; max 2 entries/leg/day; ek time par sirf ek long leg (CE ya PE); entry average -20 hard stop (reference stop ke saath, jo pehle hit ho); T1 ke baad breakeven stop; peak entry+20 cross kare to peak -10 trailing stop.
-
-V1.1 ko pehle backtest + paper mein verify karo, phir live. Ye guardrails loss kam karne ke liye hain, profit guarantee nahi.
-
 ## Selectable target rules
 
 Default T1/T2 remain entry +20/+40 premium points, selling 2+2 of the 4 bought lots. Settings show only two target choices: **Price** (premium points above actual entry) and **Time** (an explicit IST clock time, such as 10:30). Clock targets must be before square-off; T2 must be later than T1 when both use time. Previously saved minute-duration and advanced rule snapshots are still interpreted as saved. The editor shows a legacy duration and asks for an explicit clock time rather than inventing a conversion. T1 sells its configured lots (0 skips T1); T2 sells all remaining units after T1 completes. Mixed types are supported; T2 never bypasses a pending T1. For matching types, T2 must be above/later than T1.

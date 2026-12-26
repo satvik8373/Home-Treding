@@ -1,4 +1,4 @@
-import { directionOf, signFor, isBeyondEntry, entryTransaction, exitTransaction, referenceStop, versionOf, V11_BUY } from '../shared/strategy.ts'
+import { directionOf, signFor, isBeyondEntry, entryTransaction, exitTransaction, referenceStop } from '../shared/strategy.ts'
 import { targetPrice, targetDeadline, targetEnabled } from '../shared/targets.ts'
 import { istDate } from './time.ts'
 import type { Candle, Fill, Leg, OrderIntent, Reason, TradingSession } from '../shared/model.ts'
@@ -18,12 +18,8 @@ export function levels(referenceClose: number, settings: StrategySettings = DEFA
   const dir = directionOf(settings)
   const upPct = dir === 'sell' ? settings.exitPercent : settings.breakoutPercent
   const downPct = dir === 'buy' ? settings.exitPercent : settings.breakoutPercent
-  const upper = money(referenceClose * (1 + upPct / 100))
   return {
-    // V1.1 buy breakout must clear noise: at least +5 pts and +2% over reference.
-    upper: versionOf(settings) === '1.1' && dir !== 'sell'
-      ? money(Math.max(upper, referenceClose + V11_BUY.minBreakoutPoints, referenceClose * (1 + V11_BUY.minBreakoutPercent / 100)))
-      : upper,
+    upper: money(referenceClose * (1 + upPct / 100)),
     lower: money(referenceClose * (1 - downPct / 100))
   }
 }
@@ -40,14 +36,6 @@ export function observeReentry(leg: Leg, candle: Candle, now: number, settings: 
     }
   }
 }
-/** V1.1 buy-only entry quality: strong candle body, no late chase, no fresh entry after 14:30 IST. */
-export function buyCandleOk(leg: Leg, candle: Candle, settings: StrategySettings, day: string): boolean {
-  if (versionOf(settings) !== '1.1') return true
-  if (candle.end > istTime(day, V11_BUY.entryCutoff)) return false
-  if (candle.close > leg.reference.close + V11_BUY.maxChasePoints) return false
-  const range = candle.high - candle.low
-  return candle.close >= candle.open && range > 0 && (candle.close - candle.open) / range >= V11_BUY.minBodyRatio
-}
 export function candleSignal(leg: Leg, candle: Candle, now: number, day: string, settings: StrategySettings = DEFAULT_SETTINGS): 'BREAKOUT' | 'LOWER_CLOSE' | 'UPPER_CLOSE' | null {
   if (!validCandle(candle) || candle.end <= leg.lastCandleEnd || candle.end > now
     || candle.start < istTime(day, RULES.referenceEnd) || candle.end >= istTime(day, settings.cutoff)) return null
@@ -59,15 +47,13 @@ export function candleSignal(leg: Leg, candle: Candle, now: number, day: string,
     }
   }
   // Old candles can explain history but may never place a late BUY or SELL.
-  const v11 = versionOf(settings) === '1.1'
-  const maxEntries = v11 && dir !== 'sell' ? Math.min(settings.maxEntriesPerLeg || V11_BUY.maxEntriesPerLeg, V11_BUY.maxEntriesPerLeg) : settings.maxEntriesPerLeg
-  if (!leg.position && settings.enabledSides.includes(leg.contract.side) && (!maxEntries || leg.entries < maxEntries)
+  if (!leg.position && settings.enabledSides.includes(leg.contract.side) && (!settings.maxEntriesPerLeg || leg.entries < settings.maxEntriesPerLeg)
     && now - candle.end <= 90_000) {
     if (dir === 'both') {
       const isFirst = leg.entries === 0 && !leg.firstSignalConsumed
       const ready = isFirst || leg.reentryReady === true
       if (ready) {
-        if (candle.close >= leg.upper && buyCandleOk(leg, candle, settings, day)) {
+        if (candle.close >= leg.upper) {
           leg.pendingDirection = 'buy'
           return 'BREAKOUT'
         }
@@ -77,8 +63,7 @@ export function candleSignal(leg: Leg, candle: Candle, now: number, day: string,
         }
       }
     } else {
-      if ((leg.entries === 0 && !leg.firstSignalConsumed ? isBeyondEntry(candle.close, leg, settings, true) : leg.reentryReady === true && isBeyondEntry(candle.close, leg, settings))
-        && (dir === 'sell' || buyCandleOk(leg, candle, settings, day))) {
+      if (leg.entries === 0 && !leg.firstSignalConsumed ? isBeyondEntry(candle.close, leg, settings, true) : leg.reentryReady === true && isBeyondEntry(candle.close, leg, settings)) {
         leg.pendingDirection = dir === 'sell' ? 'sell' : 'buy'
         return 'BREAKOUT'
       }
@@ -96,25 +81,11 @@ export function targetSignal(leg: Leg, price: number, settings: StrategySettings
   if (level != null ? sign * (price - level) >= 0 : deadline != null && now >= deadline) return target === 1 ? 'TARGET_1' : 'TARGET_2'
   return null
 }
-export function effectiveStop(leg: Leg, settings: StrategySettings = DEFAULT_SETTINGS): number | null {
-  if (!leg.position) return null
-  const posDir = leg.position.direction ?? (directionOf(settings) === 'sell' ? 'sell' : 'buy')
-  const ref = (settings.stopLossPoints ?? 0) > 0 ? referenceStop(leg.reference.close, settings, posDir) : null
-  if (versionOf(settings) !== '1.1' || posDir !== 'buy') return ref
-  const p = leg.position
-  const stops = [p.average - V11_BUY.entryStopPoints]
-  if (ref != null) stops.push(ref)
-  if (p.target1Remaining === 0 && p.quantity < p.entryQuantity) stops.push(p.average) // breakeven after T1
-  if ((p.peakPremium ?? 0) >= p.average + V11_BUY.entryStopPoints) stops.push(p.peakPremium! - V11_BUY.trailPoints)
-  return money(Math.max(...stops))
-}
 export function stopLossSignal(leg: Leg, price: number, settings: StrategySettings = DEFAULT_SETTINGS): 'STOP_LOSS' | null {
   const posDir = leg.position?.direction ?? (directionOf(settings) === 'sell' ? 'sell' : 'buy')
   const sign = posDir === 'sell' ? -1 : 1
-  if (!leg.position || !Number.isFinite(price) || price <= 0) return null
-  if (versionOf(settings) === '1.1' && posDir === 'buy') leg.position.peakPremium = Math.max(leg.position.peakPremium ?? price, price)
-  const stop = effectiveStop(leg, settings)
-  return stop != null && sign * (price - stop) <= 0 ? 'STOP_LOSS' : null
+  return leg.position && Number.isFinite(price) && price > 0 && (settings.stopLossPoints ?? 0) > 0
+    && sign * (price - referenceStop(leg.reference.close, settings, posDir)) <= 0 ? 'STOP_LOSS' : null
 }
 export function priceExitSignal(leg: Leg, price: number, settings: StrategySettings = DEFAULT_SETTINGS, now = Date.now()): 'STOP_LOSS' | 'TARGET_1' | 'TARGET_2' | null {
   return stopLossSignal(leg, price, settings) ?? targetSignal(leg, price, settings, now)

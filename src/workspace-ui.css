@@ -7317,23 +7317,6 @@ tr:hover td {
   margin-left: 1px;
 }
 
-.strategy-dir-wrap { position: relative; flex: 1; display: flex; }
-.strategy-dir-wrap .strategy-dir-btn { width: 100%; }
-.strategy-version-menu {
-  position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 60;
-  display: flex; flex-direction: column; gap: 2px; padding: 4px;
-  background: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
-}
-.strategy-version-item {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 7px 10px; border: none; border-radius: 6px; background: transparent;
-  font-size: 12.5px; font-weight: 700; color: #475569; cursor: pointer; text-align: left;
-}
-.strategy-version-item:hover:not(:disabled) { background: #f1f5f9; color: #0f172a; }
-.strategy-version-item.active { background: #0f172a; color: #ffffff; }
-.strategy-version-item:disabled { opacity: 0.55; cursor: not-allowed; }
-
 .strategy-focus-chips {
   display: flex;
   align-items: center;

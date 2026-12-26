@@ -1,4 +1,4 @@
-import type { StrategyDirection, StrategyVersion } from './strategy.ts'
+import type { StrategyDirection } from './strategy.ts'
 import { targetRule } from './targets.ts'
 import type { TargetRule } from './targets.ts'
 import type { Side } from './model.ts'
@@ -6,7 +6,6 @@ import type { Side } from './model.ts'
 export interface StrategySettings {
   product?: BrokerProduct;
   direction?: StrategyDirection;
-  version?: StrategyVersion;
   breakoutPercent: number; exitPercent: number; entryLots: number; target1Lots: number;
   target1Points: number; target2Points: number; cutoff: string; maxEntriesPerLeg: number;
   target1Rule?: TargetRule; target2Rule?: TargetRule;
@@ -32,7 +31,6 @@ export function validateSettings(input: unknown): StrategySettings {
   const bothTargets = body.target1Enabled !== false && body.target2Enabled !== false
   if (body.product !== undefined && body.product !== 'MIS' && body.product !== 'NRML') throw new Error('Choose Day Trade (MIS) or Carry Forward (NRML) for NIFTY options.')
   if (body.direction !== undefined && !['buy', 'sell', 'both'].includes(String(body.direction))) throw new Error('Choose the Buy, Sell, or Both strategy.')
-  if (body.version !== undefined && !['1.0', '1.1'].includes(String(body.version))) throw new Error('Choose strategy version V1.0 or V1.1.')
   const number = (key: keyof StrategySettings, min: number, max: number, integer = false) => {
     const value = body[key]
     if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max || integer && !Number.isInteger(value)) throw new Error(`${key} must be ${integer ? 'an integer ' : ''}from ${min} to ${max}.`)
@@ -68,7 +66,7 @@ export function validateSettings(input: unknown): StrategySettings {
   if (pnlGuardEnabled === true && !(profitClaimInr && profitClaimInr > 0) && !(lossClaimInr && lossClaimInr > 0)) {
     throw new Error('Enter a Profit Claim or Loss Claim amount above 0 when P&L Claim protection is enabled.')
   }
-  return { ...(body.target1Enabled !== undefined ? { target1Enabled: body.target1Enabled as boolean } : {}), ...(body.target2Enabled !== undefined ? { target2Enabled: body.target2Enabled as boolean } : {}), ...(body.product !== undefined ? { product: body.product as BrokerProduct } : {}), ...(body.direction === 'sell' ? { direction: 'sell' as const } : body.direction === 'both' ? { direction: 'both' as const } : {}), ...(body.version === '1.1' ? { version: '1.1' as const } : {}), ...(target1Rule ? { target1Rule } : {}), ...(target2Rule ? { target2Rule } : {}), ...(pnlGuardEnabled !== undefined ? { pnlGuardEnabled } : {}), ...(profitClaimInr !== undefined ? { profitClaimInr } : {}), ...(lossClaimInr !== undefined ? { lossClaimInr } : {}), breakoutPercent: number('breakoutPercent', 0.01, 10), exitPercent: number('exitPercent', 0.01, 10), entryLots, target1Lots, target1Points, target2Points, stopLossPoints: body.stopLossPoints === undefined ? 0 : number('stopLossPoints', 0, 2000),
+  return { ...(body.target1Enabled !== undefined ? { target1Enabled: body.target1Enabled as boolean } : {}), ...(body.target2Enabled !== undefined ? { target2Enabled: body.target2Enabled as boolean } : {}), ...(body.product !== undefined ? { product: body.product as BrokerProduct } : {}), ...(body.direction === 'sell' ? { direction: 'sell' as const } : body.direction === 'both' ? { direction: 'both' as const } : {}), ...(target1Rule ? { target1Rule } : {}), ...(target2Rule ? { target2Rule } : {}), ...(pnlGuardEnabled !== undefined ? { pnlGuardEnabled } : {}), ...(profitClaimInr !== undefined ? { profitClaimInr } : {}), ...(lossClaimInr !== undefined ? { lossClaimInr } : {}), breakoutPercent: number('breakoutPercent', 0.01, 10), exitPercent: number('exitPercent', 0.01, 10), entryLots, target1Lots, target1Points, target2Points, stopLossPoints: body.stopLossPoints === undefined ? 0 : number('stopLossPoints', 0, 2000),
     cutoff: body.cutoff, maxEntriesPerLeg: number('maxEntriesPerLeg', 0, 100, true), enabledSides: [...body.enabledSides].sort() as Side[], feePerOrderEstimate: number('feePerOrderEstimate', 0, 1000) }
 }
 export function pnlClaimLimits(settings?: Pick<StrategySettings, 'pnlGuardEnabled' | 'profitClaimInr' | 'lossClaimInr'> | null) {
