@@ -1,5 +1,6 @@
 import { BrandLogo } from './components/BrandLogo'
-import { positionPnl } from '../shared/strategy'
+import { directionOf, positionPnl } from '../shared/strategy'
+import type { StrategyDirection } from '../shared/strategy'
 import './components/StrategySettingsPanel.css'
 import { StrategySettingsPanel } from './components/StrategySettingsPanel'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -36,7 +37,7 @@ import { BacktestPanel } from './components/BacktestPanel'
 import { TransparencyPanel } from './components/TransparencyPanel'
 import { AnalyticsPanel } from './components/AnalyticsPanel'
 import { InsightsPanel } from './components/InsightsPanel'
-import { DEFAULT_SETTINGS, settingsFor } from '../shared/settings'
+import { DEFAULT_SETTINGS, SELL_DEFAULT_SETTINGS, BOTH_DEFAULT_SETTINGS, settingsFor } from '../shared/settings'
 import { useDashboard } from './hooks/useDashboard'
 import { useDeployment } from './lib/deployment'
 import { WorkspaceSidebar } from './components/WorkspaceSidebar'
@@ -71,6 +72,7 @@ export default function App() {
   const { data, online, now, error, setError, notice, setNotice, working, action } = useDashboard()
   const [brokerDialog, setBrokerDialog] = useState(false)
   const [rulesDialog, setRulesDialog] = useState(false)
+  const [selectedDirection, setSelectedDirection] = useState<StrategyDirection | null>(null)
   const [mode, setMode] = useState<Mode>('paper')
   const [liveAck, setLiveAck] = useState(false)
   const [view, setView] = useState<WorkspaceView>(currentView)
@@ -162,8 +164,18 @@ export default function App() {
     (['armed', 'preparing', 'running', 'stopping'].includes(engineSession.status) ||
       !!engineSession.pending ||
       Object.values(engineSession.legs).some((leg) => !!leg?.position))
-  const selectedSettings = data?.savedSettings ?? DEFAULT_SETTINGS
-  const session = engineSession ?? undefined
+  const chosenDirection = engineLocked
+    ? directionOf(engineSession?.settings)
+    : selectedDirection ?? directionOf(engineSession?.settings)
+  const selectedSettings =
+    data?.strategyProfiles?.[chosenDirection] ??
+    (chosenDirection === 'sell'
+      ? SELL_DEFAULT_SETTINGS
+      : chosenDirection === 'both'
+        ? BOTH_DEFAULT_SETTINGS
+        : data?.savedSettings ?? DEFAULT_SETTINGS)
+  const session =
+    engineSession && directionOf(engineSession.settings) === chosenDirection ? engineSession : undefined
   const running = !!session && ['armed', 'preparing', 'running', 'stopping'].includes(session.status)
   const sides: Side[] = ['CE', 'PE']
   const positions = sides.filter((side) => !!session?.legs[side]?.position)
@@ -438,6 +450,11 @@ export default function App() {
               session={session}
               locked={locked}
               working={working}
+              direction={chosenDirection}
+              onDirectionChange={(dir) => {
+                setSelectedDirection(dir)
+                setLiveAck(false)
+              }}
               onRules={() => setRulesDialog(true)}
             />
 
@@ -626,6 +643,7 @@ export default function App() {
         <div hidden={view !== 'settings'}>
           <div className="neo-mobile-canvas">
             <StrategySettingsPanel
+              key={chosenDirection}
               saved={selectedSettings}
               effective={session ? settingsFor(session) : selectedSettings}
               active={running}
