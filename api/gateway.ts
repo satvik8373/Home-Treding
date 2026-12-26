@@ -8,6 +8,39 @@ import { openIdentity, sealIdentity, tenantId, verifyGoogleUser, SignInServiceUn
 import type { VerifiedUser } from '../cloud-runtime/identity.mjs'
 
 const COOKIE = '__Host-n009', REFRESH_COOKIE = '__Host-n009-refresh', REMEMBER_TTL = 30 * 24 * 60 * 60_000, TTL = 12 * 60 * 60_000
+const READONLY_RATE_WINDOW_MS = 60_000, READONLY_MAX_PER_MIN = 30, READONLY_CHART_MAX_PER_MIN = 6
+const READONLY_ALLOWED_QUERIES: Record<string, Set<string>> = {
+  state: new Set(),
+  analytics: new Set(['from', 'to', 'mode', 'strategy', 'product', 'group']),
+  'history/orders-trades': new Set(['mode', 'from', 'to', 'sessionId']),
+  'trades.csv': new Set(),
+  'orders.csv': new Set(),
+  'market/chart': new Set(['symbol']),
+  insights: new Set(['mode']),
+}
+const SENSITIVE_KEYS = new Set([
+  'csrf', 'account', 'accounts', 'clientcode', 'clientid', 'userid', 'username', 'uid', 'email', 'name',
+  'phone', 'mobile', 'pan', 'funds', 'balance', 'margin', 'availablefunds', 'cash',
+  'apikey', 'secret', 'password', 'token', 'accesstoken', 'refreshtoken', 'idtoken', 'credentials',
+  'authorization', 'cookie', 'totp', 'otp', 'pin', 'linked', 'gatewaysecret',
+])
+const normalizeKey = (key: string) => key.toLowerCase().replace(/[^a-z0-9]/g, '')
+function redactSecrets(text: string, secrets: string[]): string {
+  let out = text
+  for (const s of secrets) if (s.length >= 8) out = out.replaceAll(s, '[REDACTED]')
+  return out
+}
+function stripSensitive(value: unknown, secrets: string[]): unknown {
+  if (typeof value === 'string') return redactSecrets(value, secrets)
+  if (Array.isArray(value)) return value.map(item => stripSensitive(item, secrets))
+  if (!value || typeof value !== 'object') return value
+  const result: Record<string, unknown> = {}
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    if (SENSITIVE_KEYS.has(normalizeKey(key))) continue
+    result[key] = stripSensitive(item, secrets)
+  }
+  return result
+}
 const equal = (a: string, b: string) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest())
 const sign = (value: string, secret: string) => createHmac('sha256', secret).update(value).digest('hex')
 const reply = (res: ServerResponse, status: number, body: object) => { res.statusCode = status; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(body)) }
@@ -24,6 +57,18 @@ async function bodyOf(req: IncomingMessage & { body?: unknown }): Promise<string
 
 /** Authenticated stateless gateway only. SQLite and the trading loop stay on one persistent engine. */
 export function createGateway(environment: () => NodeJS.ProcessEnv = () => process.env, fetcher: typeof fetch = fetch, cloud: (request: CloudRequest, env: NodeJS.ProcessEnv) => Promise<CloudResponse> = cloudDispatch, verifyUser: (token: string, project: string, allowSessionRenewal?: boolean) => Promise<VerifiedUser> = verifyGoogleUser) {
+  const rateBuckets = new Map<string, { count: number; resetAt: number }>()
+  const consumeRate = (bucketKey: string, max: number): number => {
+    const now = Date.now()
+    const current = rateBuckets.get(bucketKey)
+    if (!current || now >= current.resetAt) {
+      rateBuckets.set(bucketKey, { count: 1, resetAt: now + READONLY_RATE_WINDOW_MS })
+      return 0
+    }
+    if (current.count >= max) return Math.max(1, Math.ceil((current.resetAt - now) / 1000))
+    current.count += 1
+    return 0
+  }
   return async function gateway(req: IncomingMessage & { body?: unknown }, res: ServerResponse) {
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Content-Type-Options', 'nosniff')
     const env = environment(), secret = env.N009_GATEWAY_SECRET ?? '', password = env.N009_DASHBOARD_PASSWORD ?? ''
@@ -42,6 +87,90 @@ export function createGateway(environment: () => NodeJS.ProcessEnv = () => proce
     const route = url.searchParams.get('route') ?? url.pathname.replace(/^\/api\//, '')
     url.searchParams.delete('route')
     if (!/^[a-zA-Z0-9_./-]+$/.test(route) || route.split('/').some(part => part === '.' || part === '..')) return reply(res, 400, { error: 'Invalid API route.' })
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : ''
+    if (/^Bearer\s+/i.test(authHeader)) {
+      const logReadonly = (status: number) => console.log(JSON.stringify({ event: 'readonly_api', at: new Date().toISOString(), route, status }))
+      const readonlyToken = env.N009_READONLY_TOKEN ?? ''
+      const match = /^Bearer\s+(\S+)$/i.exec(authHeader)
+      const offered = match?.[1] ?? ''
+      if (readonlyToken.length < 32 || !offered || !equal(offered, readonlyToken)) {
+        logReadonly(401)
+        return reply(res, 401, { error: 'Invalid read-only API token.' })
+      }
+      if (req.method !== 'GET') {
+        logReadonly(403)
+        return reply(res, 403, { error: 'Read-only API token allows GET requests only.' })
+      }
+      const allowedQueries = Object.hasOwn(READONLY_ALLOWED_QUERIES, route) ? READONLY_ALLOWED_QUERIES[route] : null
+      if (!allowedQueries) {
+        logReadonly(403)
+        return reply(res, 403, { error: 'This route is not permitted for read-only access.' })
+      }
+      for (const key of url.searchParams.keys()) {
+        if (!allowedQueries.has(key)) {
+          logReadonly(400)
+          return reply(res, 400, { error: 'Unsupported query parameter for read-only access.' })
+        }
+      }
+      const tokenHash = createHash('sha256').update(offered).digest('hex').slice(0, 16)
+      const totalWait = consumeRate(`total:${tokenHash}`, READONLY_MAX_PER_MIN)
+      const chartWait = route === 'market/chart' ? consumeRate(`chart:${tokenHash}`, READONLY_CHART_MAX_PER_MIN) : 0
+      const retryAfter = Math.max(totalWait, chartWait)
+      if (retryAfter > 0) {
+        res.setHeader('Retry-After', String(retryAfter))
+        logReadonly(429)
+        return reply(res, 429, { error: 'Rate limit exceeded. Try again later.' })
+      }
+      const readonlyWorkspace = env.N009_READONLY_WORKSPACE ?? ''
+      if (readonlyWorkspace !== 'owner' && !/^[a-f0-9]{64}$/.test(readonlyWorkspace)) {
+        logReadonly(503)
+        return reply(res, 503, { error: 'Read-only workspace is not configured.' })
+      }
+      if (hosted) {
+        logReadonly(503)
+        return reply(res, 503, { error: 'Read-only API access is not supported on cloud Paper transport.' })
+      }
+      const target = new URL(`/api/${route}`, engine); target.search = url.search
+      const headers: Record<string, string> = {
+        'x-009-gateway-secret': secret,
+        'x-009-workspace': sealIdentity({ tenant: readonlyWorkspace, expires: Date.now() + 60_000 }, secret, 'engine'),
+      }
+      const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 25_000)
+      res.on('close', () => controller.abort())
+      try {
+        if (readonlyWorkspace !== 'owner') {
+          const capability = await fetcher(new URL('/api/health', engine), { headers, redirect: 'error', signal: controller.signal })
+          const proof = capability.ok ? await capability.json() as { workspaceIsolation?: unknown } : null
+          if (proof?.workspaceIsolation !== true) {
+            logReadonly(503)
+            return reply(res, 503, { error: 'Separate user workspaces are not available on this engine.' })
+          }
+        }
+        const upstream = await fetcher(target, { method: 'GET', headers, redirect: 'error', signal: controller.signal })
+        const contentType = upstream.headers.get('content-type') ?? ''
+        const raw = await upstream.text()
+        const secretsToRedact = [secret, password, readonlyToken]
+        res.statusCode = upstream.status
+        for (const name of ['content-type', 'content-disposition']) { const value = upstream.headers.get(name); if (value) res.setHeader(name, value) }
+        if (contentType.includes('application/json')) {
+          try {
+            const parsed = JSON.parse(raw) as unknown
+            const sanitized = stripSensitive(parsed, secretsToRedact)
+            res.end(JSON.stringify(sanitized))
+          } catch {
+            res.end(redactSecrets(raw, secretsToRedact))
+          }
+        } else {
+          res.end(redactSecrets(raw, secretsToRedact))
+        }
+        logReadonly(upstream.status)
+      } catch {
+        logReadonly(502)
+        if (!res.headersSent) reply(res, 502, { error: 'Engine connection unavailable.' })
+        else res.end()
+      } finally { clearTimeout(timer) }
+      return
+    }
     if (!['GET', 'HEAD'].includes(req.method ?? 'GET')) {
       const origin = req.headers.origin
       if (req.headers['sec-fetch-site'] === 'cross-site' || origin && origin !== `https://${req.headers.host}`) return reply(res, 403, { error: 'Cross-site requests are blocked.' })

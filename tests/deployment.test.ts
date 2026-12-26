@@ -88,3 +88,76 @@ test('remote engine requires the gateway secret even with a spoofed localhost ho
   assert.equal((await fetch(`${root}/api/backtest/run`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: '{}' })).status, 403)
   assert.equal(f.broker.submitted.length, 0)
 })
+
+const readonlyEnv = {
+  ...env,
+  N009_READONLY_TOKEN: 'r'.repeat(64),
+  N009_READONLY_WORKSPACE: 'c'.repeat(64),
+}
+
+test('readonly token allows GET /api/state with csrf and sensitive fields stripped recursively', async t => {
+  const seenHeaders: Headers[] = []
+  const root = await serve(t, createGateway(() => readonlyEnv, async (url, options) => {
+    const u = String(url)
+    seenHeaders.push(new Headers(options?.headers))
+    if (u.endsWith('/api/health')) return new Response(JSON.stringify({ ok: true, workspaceIsolation: true }), { headers: { 'content-type': 'application/json' } })
+    return new Response(JSON.stringify({
+      csrf: 'secret-csrf',
+      serverTime: 123,
+      broker: { connected: true, account: 'ACCT123', apiKey: 'APIKEY123', funds: 50000, nested: { clientCode: 'CC99', credentials: { token: 'TOK1' } } },
+      session: { id: 's1', date: '2026-12-26', account: 'ACCT123', strategy: 'morning_940', note: `leak ${env.N009_GATEWAY_SECRET} ${env.N009_DASHBOARD_PASSWORD}` },
+    }), { headers: { 'content-type': 'application/json' } })
+  }))
+  const res = await fetch(`${root}/api/gateway?route=state`, { headers: { authorization: `Bearer ${readonlyEnv.N009_READONLY_TOKEN}` } })
+  assert.equal(res.status, 200)
+  const text = await res.text()
+  for (const forbidden of ['secret-csrf', 'ACCT123', 'APIKEY123', '50000', 'CC99', 'TOK1', env.N009_GATEWAY_SECRET, env.N009_DASHBOARD_PASSWORD]) {
+    assert.equal(text.includes(forbidden), false, `must strip ${forbidden}`)
+  }
+  const body = JSON.parse(text) as { csrf?: unknown; broker: { connected: boolean }; session: { id: string; strategy: string } }
+  assert.equal(body.csrf, undefined)
+  assert.equal(body.broker.connected, true)
+  assert.equal(body.session.id, 's1')
+  assert.equal(body.session.strategy, 'morning_940')
+  for (const h of seenHeaders) {
+    assert.equal(h.get('authorization'), null)
+    assert.equal(h.get('cookie'), null)
+    assert.equal(h.get('x-009-gateway-secret'), env.N009_GATEWAY_SECRET)
+    assert.ok(h.get('x-009-workspace'))
+  }
+})
+
+test('readonly token enforces 401 for missing/wrong token, 403 for non-GET and disallowed routes, and 400 for disallowed query params', async t => {
+  const root = await serve(t, createGateway(() => readonlyEnv, async () => new Response('{"ok":true}', { headers: { 'content-type': 'application/json' } })))
+  assert.equal((await fetch(`${root}/api/gateway?route=state`)).status, 401)
+  assert.equal((await fetch(`${root}/api/gateway?route=state`, { headers: { authorization: 'Bearer wrong' } })).status, 401)
+  const auth = { authorization: `Bearer ${readonlyEnv.N009_READONLY_TOKEN}` }
+  for (const method of ['POST', 'PUT', 'DELETE', 'PATCH']) {
+    assert.equal((await fetch(`${root}/api/gateway?route=state`, { method, headers: auth })).status, 403)
+  }
+  for (const blocked of ['strategy/start', 'broker/login', 'setup/network', 'access', 'insights/memory', 'backtest/run', 'history/fetch', 'unknown']) {
+    assert.equal((await fetch(`${root}/api/gateway?route=${blocked}`, { headers: auth })).status, 403, blocked)
+  }
+  assert.equal((await fetch(`${root}/api/gateway?route=analytics&account=secret`, { headers: auth })).status, 400)
+  assert.equal((await fetch(`${root}/api/gateway?route=state&evil=1`, { headers: auth })).status, 400)
+})
+
+test('readonly token returns 503 if workspace is unset or engine lacks workspaceIsolation, and 429 on rate limit', async t => {
+  const noWs = await serve(t, createGateway(() => ({ ...env, N009_READONLY_TOKEN: readonlyEnv.N009_READONLY_TOKEN })))
+  const auth = { authorization: `Bearer ${readonlyEnv.N009_READONLY_TOKEN}` }
+  assert.equal((await fetch(`${noWs}/api/gateway?route=state`, { headers: auth })).status, 503)
+
+  const noIso = await serve(t, createGateway(() => readonlyEnv, async () => new Response('{"ok":true}', { headers: { 'content-type': 'application/json' } })))
+  assert.equal((await fetch(`${noIso}/api/gateway?route=state`, { headers: auth })).status, 503)
+
+  const chartRoot = await serve(t, createGateway(() => readonlyEnv, async url => {
+    if (String(url).endsWith('/api/health')) return new Response('{"ok":true,"workspaceIsolation":true}', { headers: { 'content-type': 'application/json' } })
+    return new Response('{"candles":[]}', { headers: { 'content-type': 'application/json' } })
+  }))
+  for (let i = 0; i < 6; i++) {
+    assert.equal((await fetch(`${chartRoot}/api/gateway?route=market/chart&symbol=NIFTY`, { headers: auth })).status, 200)
+  }
+  const limited = await fetch(`${chartRoot}/api/gateway?route=market/chart&symbol=NIFTY`, { headers: auth })
+  assert.equal(limited.status, 429)
+  assert.ok(limited.headers.get('retry-after'))
+})
