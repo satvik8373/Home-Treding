@@ -21,22 +21,25 @@ function validateOrigin(raw: string): URL {
 }
 
 function parseServers(env: NodeJS.ProcessEnv): { servers: Map<ServerId, ServerTarget>; sessionSecret: string } {
-  const sessionSecret = env.N009_GATEWAY_SECRET ?? ''
+  const sessionSecret = (env.N009_GATEWAY_SECRET ?? '').trim()
   const servers = new Map<ServerId, ServerTarget>()
-  if (env.N009_ENGINE_AWS) {
-    const awsSecret = env.N009_GATEWAY_SECRET_AWS ?? sessionSecret
+  const awsOrigin = (env.N009_ENGINE_AWS ?? '').trim()
+  const oracleOrigin = (env.N009_ENGINE_ORACLE ?? '').trim()
+  const legacyOrigin = (env.N009_ENGINE_ORIGIN ?? '').trim()
+  if (awsOrigin) {
+    const awsSecret = (env.N009_GATEWAY_SECRET_AWS ?? sessionSecret).trim()
     if (awsSecret.length < 32) throw new Error('Invalid AWS gateway secret.')
-    servers.set('aws', { id: 'aws', origin: validateOrigin(env.N009_ENGINE_AWS), secret: awsSecret })
+    servers.set('aws', { id: 'aws', origin: validateOrigin(awsOrigin), secret: awsSecret })
   }
-  if (env.N009_ENGINE_ORACLE) {
-    const oracleSecret = env.N009_GATEWAY_SECRET_ORACLE ?? ''
+  if (oracleOrigin) {
+    const oracleSecret = (env.N009_GATEWAY_SECRET_ORACLE ?? '').trim()
     if (oracleSecret.length < 32) throw new Error('Invalid Oracle gateway secret.')
-    servers.set('oracle', { id: 'oracle', origin: validateOrigin(env.N009_ENGINE_ORACLE), secret: oracleSecret })
+    servers.set('oracle', { id: 'oracle', origin: validateOrigin(oracleOrigin), secret: oracleSecret })
   }
   // Legacy single-engine fallback so existing live deployment continues without interruption.
-  if (servers.size === 0 && env.N009_ENGINE_ORIGIN) {
+  if (servers.size === 0 && legacyOrigin) {
     if (sessionSecret.length < 32) throw new Error('Invalid gateway secret.')
-    servers.set('aws', { id: 'aws', origin: validateOrigin(env.N009_ENGINE_ORIGIN), secret: sessionSecret })
+    servers.set('aws', { id: 'aws', origin: validateOrigin(legacyOrigin), secret: sessionSecret })
   }
   if (sessionSecret.length < 32 || servers.size === 0) throw new Error('Engine servers not configured.')
   return { servers, sessionSecret }
@@ -195,7 +198,7 @@ export function createGateway(
     if (!/^[a-zA-Z0-9_./-]+$/.test(route) || route.split('/').some(part => part === '.' || part === '..')) return reply(res, 400, { error: 'Invalid API route.' })
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : ''
     if (route === 'admin/servers') {
-      const adminToken = env.N009_ADMIN_TOKEN ?? ''
+      const adminToken = (env.N009_ADMIN_TOKEN ?? '').trim()
       const match = /^Bearer\s+(\S+)$/i.exec(authHeader)
       const offered = match?.[1] ?? ''
       if (adminToken.length < 32 || !offered || !equal(offered, adminToken)) return reply(res, 401, { error: 'Admin token required.' })
@@ -241,7 +244,7 @@ export function createGateway(
     }
     if (/^Bearer\s+/i.test(authHeader)) {
       const logReadonly = (status: number) => console.log(JSON.stringify({ event: 'readonly_api', at: new Date().toISOString(), route, status }))
-      const readonlyToken = env.N009_READONLY_TOKEN ?? ''
+      const readonlyToken = (env.N009_READONLY_TOKEN ?? '').trim()
       const match = /^Bearer\s+(\S+)$/i.exec(authHeader)
       const offered = match?.[1] ?? ''
       if (readonlyToken.length < 32 || !offered || !equal(offered, readonlyToken)) {
@@ -272,7 +275,7 @@ export function createGateway(
         logReadonly(429)
         return reply(res, 429, { error: 'Rate limit exceeded. Try again later.' })
       }
-      const readonlyWorkspace = env.N009_READONLY_WORKSPACE ?? ''
+      const readonlyWorkspace = (env.N009_READONLY_WORKSPACE ?? '').trim()
       if (readonlyWorkspace !== 'owner' && !/^[a-f0-9]{64}$/.test(readonlyWorkspace)) {
         logReadonly(503)
         return reply(res, 503, { error: 'Read-only workspace is not configured.' })
