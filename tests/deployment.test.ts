@@ -108,7 +108,7 @@ test('readonly token allows GET /api/state with csrf and sensitive fields stripp
       session: { id: 's1', date: '2026-12-26', account: 'ACCT123', strategy: 'morning_940', note: `leak ${env.N009_GATEWAY_SECRET} ${env.N009_DASHBOARD_PASSWORD}` },
     }), { headers: { 'content-type': 'application/json' } })
   }))
-  const res = await fetch(`${root}/api/gateway?route=state`, { headers: { authorization: `Bearer ${readonlyEnv.N009_READONLY_TOKEN}` } })
+  const res = await fetch(`${root}/api/gateway?route=state&path=state`, { headers: { authorization: `Bearer ${readonlyEnv.N009_READONLY_TOKEN}` } })
   assert.equal(res.status, 200)
   const text = await res.text()
   for (const forbidden of ['secret-csrf', 'ACCT123', 'APIKEY123', '50000', 'CC99', 'TOK1', env.N009_GATEWAY_SECRET, env.N009_DASHBOARD_PASSWORD]) {
@@ -140,6 +140,7 @@ test('readonly token enforces 401 for missing/wrong token, 403 for non-GET and d
   }
   assert.equal((await fetch(`${root}/api/gateway?route=analytics&account=secret`, { headers: auth })).status, 400)
   assert.equal((await fetch(`${root}/api/gateway?route=state&evil=1`, { headers: auth })).status, 400)
+  assert.equal((await fetch(`${root}/api/gateway?route=state&path=other`, { headers: auth })).status, 400)
 })
 
 test('readonly token returns 503 if workspace is unset or engine lacks workspaceIsolation, and 429 on rate limit', async t => {

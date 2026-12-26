@@ -86,6 +86,11 @@ export function createGateway(environment: () => NodeJS.ProcessEnv = () => proce
     const url = new URL(req.url ?? '/', 'https://dashboard.invalid')
     const route = url.searchParams.get('route') ?? url.pathname.replace(/^\/api\//, '')
     url.searchParams.delete('route')
+    // Vercel rewrites `/api/:path*` to `/api/gateway?route=:path*` and also appends `path` matching the route segment(s).
+    const rewritePaths = url.searchParams.getAll('path')
+    if (rewritePaths.length > 0 && rewritePaths.join('/').replaceAll(',', '/') === route) {
+      url.searchParams.delete('path')
+    }
     if (!/^[a-zA-Z0-9_./-]+$/.test(route) || route.split('/').some(part => part === '.' || part === '..')) return reply(res, 400, { error: 'Invalid API route.' })
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : ''
     if (/^Bearer\s+/i.test(authHeader)) {
