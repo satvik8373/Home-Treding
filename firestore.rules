@@ -50,5 +50,9 @@ service cloud.firestore {
     match /n009EngineBackups/{document=**} {
       allow read, write: if false;
     }
+    // User-to-server routing registry: server OAuth/IAM only.
+    match /n009ServerRegistry/{document=**} {
+      allow read, write: if false;
+    }
   }
 }

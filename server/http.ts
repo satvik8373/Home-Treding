@@ -22,6 +22,7 @@ import type { AnalyticsRepository } from './analytics.ts';
 import { StrategyInsights } from './insights.ts';
 import { dailyScope } from './backup/dailyArchives.ts';
 import { firestoreClient } from './backup/accountSync.ts';
+import { ENGINE_VERSION } from '../shared/version.ts';
 
 export interface AppNetworkOptions {
   conflictCheck?: (observedIp: string | null, routeUrl: string | null) => boolean;
@@ -222,7 +223,7 @@ export function createApp(
     res.json(await accountDiagnostics.read());
   });
   app.get("/api/health", (_req, res) =>
-    res.json({ ok: true, service: "nifty-009" }),
+    res.json({ ok: true, service: "nifty-009", serverId: process.env.N009_SERVER_ID === 'oracle' ? 'oracle' : 'aws', version: ENGINE_VERSION }),
   );
   app.get("/api/backtest/dates", (_req, res) =>
     res.json({ dates: backtests.dates() }),

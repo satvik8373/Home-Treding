@@ -60,20 +60,22 @@ test('gateway forwards only engine authentication and CSRF, preserving routes, q
   const cookie = await login(root)
   const response = await fetch(`${root}/api/gateway?route=backtest/run&symbol=CE`, { method: 'POST', headers: { cookie, 'content-type': 'application/json', 'x-009-csrf': 'csrf-test', authorization: 'never-forward' }, body: '{"startDate":"2026-11-03"}' })
   assert.equal(response.status, 200)
-  assert.equal(calls[0].url, 'https://engine.example.test/api/backtest/run?symbol=CE')
-  const headers = new Headers(calls[0].options?.headers)
+  const forwarded = calls.find(c => !c.url.endsWith('/api/health'))!
+  assert.ok(forwarded)
+  assert.equal(forwarded.url, 'https://engine.example.test/api/backtest/run?symbol=CE')
+  const headers = new Headers(forwarded.options?.headers)
   assert.equal(headers.get('x-009-gateway-secret'), env.N009_GATEWAY_SECRET)
   assert.equal(headers.get('x-009-csrf'), 'csrf-test')
   assert.equal(headers.get('authorization'), null)
   assert.equal(headers.get('cookie'), null)
-  assert.equal(calls[0].options?.body, '{"startDate":"2026-11-03"}')
+  assert.equal(forwarded.options?.body, '{"startDate":"2026-11-03"}')
   assert.equal((await fetch(`${root}/api/gateway?route=../state`, { headers: { cookie } })).status, 400)
 })
 
 test('gateway connection failures return a sanitized error without environment credentials', async t => {
   const root = await serve(t, createGateway(() => env, async () => { throw new Error(env.N009_GATEWAY_SECRET) }))
   const cookie = await login(root), response = await fetch(`${root}/api/gateway?route=state`, { headers: { cookie } })
-  assert.equal(response.status, 502)
+  assert.equal(response.status, 503)
   assert.equal((await response.text()).includes(env.N009_GATEWAY_SECRET), false)
 })
 

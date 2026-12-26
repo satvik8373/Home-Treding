@@ -6,6 +6,41 @@ import { cloudDispatch } from '../cloud-runtime/dispatch.mjs'
 import type { CloudRequest, CloudResponse } from '../server/cloud/database.ts'
 import { openIdentity, sealIdentity, tenantId, verifyGoogleUser, SignInServiceUnavailable } from '../cloud-runtime/identity.mjs'
 import type { VerifiedUser } from '../cloud-runtime/identity.mjs'
+import { createFirestoreRegistryFromEnv, resolveServerAssignment } from '../cloud-runtime/registry.mjs'
+import type { RegistryStore, ServerId } from '../cloud-runtime/registry.mjs'
+
+interface ServerTarget { id: ServerId; origin: URL; secret: string }
+interface ServerHealthState { status: 'up' | 'down' | 'unknown'; downSince: string | null; checkedAt: string | null; version: string | null; workspaceIsolation: boolean | null; latencyMs: number | null }
+
+function validateOrigin(raw: string): URL {
+  const url = new URL(raw)
+  if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error('Invalid engine origin.')
+  }
+  return url
+}
+
+function parseServers(env: NodeJS.ProcessEnv): { servers: Map<ServerId, ServerTarget>; sessionSecret: string } {
+  const sessionSecret = env.N009_GATEWAY_SECRET ?? ''
+  const servers = new Map<ServerId, ServerTarget>()
+  if (env.N009_ENGINE_AWS) {
+    const awsSecret = env.N009_GATEWAY_SECRET_AWS ?? sessionSecret
+    if (awsSecret.length < 32) throw new Error('Invalid AWS gateway secret.')
+    servers.set('aws', { id: 'aws', origin: validateOrigin(env.N009_ENGINE_AWS), secret: awsSecret })
+  }
+  if (env.N009_ENGINE_ORACLE) {
+    const oracleSecret = env.N009_GATEWAY_SECRET_ORACLE ?? ''
+    if (oracleSecret.length < 32) throw new Error('Invalid Oracle gateway secret.')
+    servers.set('oracle', { id: 'oracle', origin: validateOrigin(env.N009_ENGINE_ORACLE), secret: oracleSecret })
+  }
+  // Legacy single-engine fallback so existing live deployment continues without interruption.
+  if (servers.size === 0 && env.N009_ENGINE_ORIGIN) {
+    if (sessionSecret.length < 32) throw new Error('Invalid gateway secret.')
+    servers.set('aws', { id: 'aws', origin: validateOrigin(env.N009_ENGINE_ORIGIN), secret: sessionSecret })
+  }
+  if (sessionSecret.length < 32 || servers.size === 0) throw new Error('Engine servers not configured.')
+  return { servers, sessionSecret }
+}
 
 const COOKIE = '__Host-n009', REFRESH_COOKIE = '__Host-n009-refresh', REMEMBER_TTL = 30 * 24 * 60 * 60_000, TTL = 12 * 60 * 60_000
 const READONLY_RATE_WINDOW_MS = 60_000, READONLY_MAX_PER_MIN = 30, READONLY_CHART_MAX_PER_MIN = 6
@@ -55,9 +90,28 @@ async function bodyOf(req: IncomingMessage & { body?: unknown }): Promise<string
   return Buffer.concat(chunks).toString('utf8')
 }
 
-/** Authenticated stateless gateway only. SQLite and the trading loop stay on one persistent engine. */
-export function createGateway(environment: () => NodeJS.ProcessEnv = () => process.env, fetcher: typeof fetch = fetch, cloud: (request: CloudRequest, env: NodeJS.ProcessEnv) => Promise<CloudResponse> = cloudDispatch, verifyUser: (token: string, project: string, allowSessionRenewal?: boolean) => Promise<VerifiedUser> = verifyGoogleUser) {
+/** Authenticated stateless gateway only. SQLite and the trading loop stay on each user's assigned persistent engine. */
+export function createGateway(
+  environment: () => NodeJS.ProcessEnv = () => process.env,
+  fetcher: typeof fetch = fetch,
+  cloud: (request: CloudRequest, env: NodeJS.ProcessEnv) => Promise<CloudResponse> = cloudDispatch,
+  verifyUser: (token: string, project: string, allowSessionRenewal?: boolean) => Promise<VerifiedUser> = verifyGoogleUser,
+  registryFactory: (env: NodeJS.ProcessEnv) => RegistryStore | null = createFirestoreRegistryFromEnv,
+) {
   const rateBuckets = new Map<string, { count: number; resetAt: number }>()
+  const serverHealth = new Map<ServerId, ServerHealthState>()
+  const recordHealth = (id: ServerId, up: boolean, version: string | null = null, workspaceIsolation: boolean | null = null, latencyMs: number | null = null) => {
+    const nowIso = new Date().toISOString()
+    const prev = serverHealth.get(id)
+    serverHealth.set(id, {
+      status: up ? 'up' : 'down',
+      downSince: up ? null : (prev?.status === 'down' && prev.downSince ? prev.downSince : nowIso),
+      checkedAt: nowIso,
+      version: up ? version : (prev?.version ?? null),
+      workspaceIsolation: up ? workspaceIsolation : null,
+      latencyMs,
+    })
+  }
   const consumeRate = (bucketKey: string, max: number): number => {
     const now = Date.now()
     const current = rateBuckets.get(bucketKey)
@@ -71,18 +125,65 @@ export function createGateway(environment: () => NodeJS.ProcessEnv = () => proce
   }
   return async function gateway(req: IncomingMessage & { body?: unknown }, res: ServerResponse) {
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Content-Type-Options', 'nosniff')
-    const env = environment(), secret = env.N009_GATEWAY_SECRET ?? '', password = env.N009_DASHBOARD_PASSWORD ?? ''
+    const env = environment(), password = env.N009_DASHBOARD_PASSWORD ?? ''
     const hosted = env.N009_ENGINE_TRANSPORT === 'cloud'
-    let engine: URL | undefined
+    let secret = env.N009_GATEWAY_SECRET ?? ''
+    let servers = new Map<ServerId, ServerTarget>()
     try {
       if (secret.length < 32 || password.length < 24) throw new Error()
       if (hosted) {
         if (!/^postgres(?:ql)?:\/\//.test(env.DATABASE_URL ?? '') || !/^[a-f0-9]{64}$/i.test(env.N009_STATE_KEY ?? '')) throw new Error()
       } else {
-        engine = new URL(env.N009_ENGINE_ORIGIN ?? '')
-        if (engine.protocol !== 'https:' || engine.username || engine.password || engine.pathname !== '/' || engine.search || engine.hash) throw new Error()
+        const parsed = parseServers(env)
+        servers = parsed.servers
+        secret = parsed.sessionSecret
       }
     } catch { return reply(res, 503, { configured: false, error: 'Deployment setup required. Configure the engine connection and dashboard access in Vercel.' }) }
+    const resolveTarget = async (workspaceId: string, allowAssign: boolean): Promise<{ target: ServerTarget } | { status: number; error: string }> => {
+      let registry: RegistryStore | null = null
+      try { registry = registryFactory(env) } catch { return { status: 503, error: 'Server registry temporarily unavailable.' } }
+      if (!registry) {
+        if (servers.size > 1) return { status: 503, error: 'Server registry is required for multi-server routing.' }
+        const only = servers.values().next().value as ServerTarget | undefined
+        return only ? { target: only } : { status: 503, error: 'No engine server configured.' }
+      }
+      try {
+        const assignment = await resolveServerAssignment(registry, workspaceId, [...servers.keys()], { allowAssign })
+        if (!assignment) return { status: 404, error: 'Workspace is not registered on any server.' }
+        if (assignment.status !== 'active') return { status: 403, error: 'Workspace is disabled.' }
+        const target = servers.get(assignment.server_id)
+        if (!target) return { status: 503, error: 'Engine temporarily unavailable. Please try again later.' }
+        return { target }
+      } catch {
+        return { status: 503, error: 'Server registry temporarily unavailable.' }
+      }
+    }
+    const probeHealth = async (target: ServerTarget, workspaceId: string, signal: AbortSignal) => {
+      const startedAt = Date.now()
+      const headers: Record<string, string> = {
+        'x-009-gateway-secret': target.secret,
+        'x-009-workspace': sealIdentity({ tenant: workspaceId, expires: Date.now() + 60_000 }, target.secret, 'engine'),
+      }
+      try {
+        const capability = await fetcher(new URL('/api/health', target.origin), { headers, redirect: 'error', signal })
+        const latencyMs = Date.now() - startedAt
+        if (!capability.ok) {
+          recordHealth(target.id, false, null, null, latencyMs)
+          return { ok: false as const, headers, status: 503, error: 'Engine temporarily unavailable. Please try again later.' }
+        }
+        const proof = await capability.json() as { workspaceIsolation?: unknown; version?: unknown }
+        const version = typeof proof?.version === 'string' ? proof.version : null
+        const isolated = proof?.workspaceIsolation === true
+        recordHealth(target.id, true, version, isolated, latencyMs)
+        if (workspaceId !== 'owner' && !isolated) {
+          return { ok: false as const, headers, status: 503, error: 'Separate user workspaces are not available on this engine.' }
+        }
+        return { ok: true as const, headers, version, isolated, latencyMs }
+      } catch {
+        recordHealth(target.id, false, null, null, Date.now() - startedAt)
+        return { ok: false as const, headers, status: 503, error: 'Engine temporarily unavailable. Please try again later.' }
+      }
+    }
     const url = new URL(req.url ?? '/', 'https://dashboard.invalid')
     const route = url.searchParams.get('route') ?? url.pathname.replace(/^\/api\//, '')
     url.searchParams.delete('route')
@@ -93,6 +194,51 @@ export function createGateway(environment: () => NodeJS.ProcessEnv = () => proce
     }
     if (!/^[a-zA-Z0-9_./-]+$/.test(route) || route.split('/').some(part => part === '.' || part === '..')) return reply(res, 400, { error: 'Invalid API route.' })
     const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : ''
+    if (route === 'admin/servers') {
+      const adminToken = env.N009_ADMIN_TOKEN ?? ''
+      const match = /^Bearer\s+(\S+)$/i.exec(authHeader)
+      const offered = match?.[1] ?? ''
+      if (adminToken.length < 32 || !offered || !equal(offered, adminToken)) return reply(res, 401, { error: 'Admin token required.' })
+      if (req.method !== 'GET') return reply(res, 403, { error: 'Admin server status is read-only.' })
+      let registryCounts: Record<ServerId, { active: number; disabled: number }> = { aws: { active: 0, disabled: 0 }, oracle: { active: 0, disabled: 0 } }
+      let totalRegisteredUsers = 0, totalActiveUsers = 0, totalDisabledUsers = 0
+      try {
+        const registry = registryFactory(env)
+        if (registry) {
+          const all = await registry.list()
+          totalRegisteredUsers = all.length
+          for (const row of all) {
+            if (row.status === 'active') { registryCounts[row.server_id].active++; totalActiveUsers++ }
+            else { registryCounts[row.server_id].disabled++; totalDisabledUsers++ }
+          }
+        }
+      } catch { /* health still returned below */ }
+      const entries = await Promise.all([...servers.values()].map(async target => {
+        const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 8_000)
+        try {
+          await probeHealth(target, 'owner', controller.signal)
+        } finally { clearTimeout(timer) }
+        const h = serverHealth.get(target.id)
+        return {
+          serverId: target.id,
+          status: h?.status ?? 'unknown',
+          downSince: h?.downSince ?? null,
+          checkedAt: h?.checkedAt ?? null,
+          version: h?.version ?? null,
+          workspaceIsolation: h?.workspaceIsolation ?? null,
+          latencyMs: h?.latencyMs ?? null,
+          activeUsers: registryCounts[target.id].active,
+          disabledUsers: registryCounts[target.id].disabled,
+        }
+      }))
+      const versions = [...new Set(entries.map(e => e.version).filter(Boolean))]
+      return reply(res, 200, {
+        checkedAt: new Date().toISOString(),
+        versionMatch: entries.length < 2 ? true : versions.length === 1 && entries.every(e => e.version !== null),
+        totals: { totalRegisteredUsers, totalActiveUsers, totalDisabledUsers },
+        servers: entries,
+      })
+    }
     if (/^Bearer\s+/i.test(authHeader)) {
       const logReadonly = (status: number) => console.log(JSON.stringify({ event: 'readonly_api', at: new Date().toISOString(), route, status }))
       const readonlyToken = env.N009_READONLY_TOKEN ?? ''
@@ -135,26 +281,25 @@ export function createGateway(environment: () => NodeJS.ProcessEnv = () => proce
         logReadonly(503)
         return reply(res, 503, { error: 'Read-only API access is not supported on cloud Paper transport.' })
       }
-      const target = new URL(`/api/${route}`, engine); target.search = url.search
-      const headers: Record<string, string> = {
-        'x-009-gateway-secret': secret,
-        'x-009-workspace': sealIdentity({ tenant: readonlyWorkspace, expires: Date.now() + 60_000 }, secret, 'engine'),
+      const resolved = await resolveTarget(readonlyWorkspace, false)
+      if ('error' in resolved) {
+        logReadonly(resolved.status)
+        return reply(res, resolved.status, { error: resolved.error })
       }
+      const { target: server } = resolved
+      const target = new URL(`/api/${route}`, server.origin); target.search = url.search
       const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 25_000)
       res.on('close', () => controller.abort())
       try {
-        if (readonlyWorkspace !== 'owner') {
-          const capability = await fetcher(new URL('/api/health', engine), { headers, redirect: 'error', signal: controller.signal })
-          const proof = capability.ok ? await capability.json() as { workspaceIsolation?: unknown } : null
-          if (proof?.workspaceIsolation !== true) {
-            logReadonly(503)
-            return reply(res, 503, { error: 'Separate user workspaces are not available on this engine.' })
-          }
+        const health = await probeHealth(server, readonlyWorkspace, controller.signal)
+        if (!health.ok) {
+          logReadonly(health.status)
+          return reply(res, health.status, { error: health.error })
         }
-        const upstream = await fetcher(target, { method: 'GET', headers, redirect: 'error', signal: controller.signal })
+        const upstream = await fetcher(target, { method: 'GET', headers: health.headers, redirect: 'error', signal: controller.signal })
         const contentType = upstream.headers.get('content-type') ?? ''
         const raw = await upstream.text()
-        const secretsToRedact = [secret, password, readonlyToken]
+        const secretsToRedact = [secret, password, readonlyToken, env.N009_GATEWAY_SECRET_AWS ?? '', env.N009_GATEWAY_SECRET_ORACLE ?? '', env.N009_ADMIN_TOKEN ?? '']
         res.statusCode = upstream.status
         for (const name of ['content-type', 'content-disposition']) { const value = upstream.headers.get(name); if (value) res.setHeader(name, value) }
         if (contentType.includes('application/json')) {
@@ -170,8 +315,9 @@ export function createGateway(environment: () => NodeJS.ProcessEnv = () => proce
         }
         logReadonly(upstream.status)
       } catch {
+        recordHealth(server.id, false)
         logReadonly(502)
-        if (!res.headersSent) reply(res, 502, { error: 'Engine connection unavailable.' })
+        if (!res.headersSent) reply(res, 502, { error: 'Engine temporarily unavailable. Please try again later.' })
         else res.end()
       } finally { clearTimeout(timer) }
       return
@@ -239,20 +385,18 @@ export function createGateway(environment: () => NodeJS.ProcessEnv = () => proce
       } catch { reply(res, 503, { error: 'Hosted engine unavailable. Refresh status before repeating an action.' }) }
       return
     }
-    const target = new URL(`/api/${route}`, engine); target.search = url.search
-    const headers: Record<string, string> = { 'x-009-gateway-secret': secret }
-    headers['x-009-workspace'] = sealIdentity({ tenant: workspace, expires: Date.now() + 60_000 }, secret, 'engine')
-    if (typeof req.headers['x-009-csrf'] === 'string') headers['x-009-csrf'] = req.headers['x-009-csrf']
-    if (typeof req.headers['content-type'] === 'string') headers['content-type'] = req.headers['content-type']
+    const resolved = await resolveTarget(workspace!, true)
+    if ('error' in resolved) return reply(res, resolved.status, { error: resolved.error })
+    const { target: server } = resolved
+    const target = new URL(`/api/${route}`, server.origin); target.search = url.search
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 25_000)
     res.on('close', () => controller.abort())
     try {
-      if (workspace !== 'owner') {
-        // A misconfigured or rolled-back single-user engine must never serve its owner data to Google users.
-        const capability = await fetcher(new URL('/api/health', engine), { headers, redirect: 'error', signal: controller.signal })
-        const proof = capability.ok ? await capability.json() as { workspaceIsolation?: unknown } : null
-        if (proof?.workspaceIsolation !== true) return reply(res, 503, { error: 'Separate user workspaces are not available on this engine.' })
-      }
+      const health = await probeHealth(server, workspace!, controller.signal)
+      if (!health.ok) return reply(res, health.status, { error: health.error })
+      const headers: Record<string, string> = { ...health.headers }
+      if (typeof req.headers['x-009-csrf'] === 'string') headers['x-009-csrf'] = req.headers['x-009-csrf']
+      if (typeof req.headers['content-type'] === 'string') headers['content-type'] = req.headers['content-type']
       const body = ['GET', 'HEAD'].includes(req.method ?? 'GET') ? undefined : await bodyOf(req)
       const upstream = await fetcher(target, { method: req.method, headers, body, redirect: 'error', signal: controller.signal })
       res.statusCode = upstream.status
@@ -260,7 +404,8 @@ export function createGateway(environment: () => NodeJS.ProcessEnv = () => proce
       if (upstream.body && req.method !== 'HEAD') await pipeline(Readable.fromWeb(upstream.body as never), res)
       else res.end()
     } catch {
-      if (!res.headersSent) reply(res, 502, { error: 'Engine connection unavailable. Check that the persistent engine is running.' })
+      recordHealth(server.id, false)
+      if (!res.headersSent) reply(res, 502, { error: 'Engine temporarily unavailable. Please try again later.' })
       else res.end()
     } finally { clearTimeout(timer) }
   }

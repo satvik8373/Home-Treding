@@ -14,6 +14,7 @@ import type { AccountSync } from './backup/accountSync.ts'
 import { createHistorySync } from './backup/dailyArchives.ts'
 import { observeExecutionIPv4, publicIPv4 } from './setup.ts'
 import { createEgressAgent, createProxyFetcher, validateEgressRoute } from './proxy.ts'
+import { ENGINE_VERSION } from '../shared/version.ts'
 
 export interface Workspace {
   historySync?: ReturnType<typeof createHistorySync>
@@ -124,7 +125,10 @@ export class Workspaces {
       if (offered.length !== expected.length || !timingSafeEqual(offered, expected) || !identity || identity.expires > Date.now() + 65_000)
         return void res.status(401).json({ error: 'Authenticated workspace required.' })
       if (this.closing) return void res.status(503).json({ error: 'Engine maintenance in progress. Retry shortly.' })
-      if (req.path === '/api/health' && req.method === 'GET') return void res.json({ ok: true, service: 'nifty-009', workspaceIsolation: true })
+      if (req.path === '/api/health' && req.method === 'GET') {
+        const serverId = process.env.N009_SERVER_ID === 'oracle' ? 'oracle' : 'aws'
+        return void res.json({ ok: true, service: 'nifty-009', workspaceIsolation: true, serverId, version: ENGINE_VERSION })
+      }
       try {
         const workspace = await this.get(identity.tenant, req.method === 'GET' && req.path === '/api/setup/network')
         workspace.app(req, res)
