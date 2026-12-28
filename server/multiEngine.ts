@@ -112,10 +112,13 @@ export class MultiEngine {
     broker.onAuthFailure = error => {
       this.closingRealFeed = true
       try { originalOnAuthFailure?.(error) } finally { this.closingRealFeed = false }
+      const at = now()
+      const rejected = { phase: 'rejected' as const, message: 'mStock rejected the saved session or API key. Sign in again.', checkedAt: at, nextRetryAt: null, disconnectedAt: at }
       for (const dir of DIRECTIONS) {
+        this.slots[dir].syncConnectionState(false, rejected)
         const s = this.slots[dir].session
         if (s && (isRunningStatus(s) || hasExposure(s))) {
-          s.brokerDisconnectedAt = now()
+          s.brokerDisconnectedAt = at
           s.status = 'blocked'
         }
       }
@@ -140,11 +143,24 @@ export class MultiEngine {
       this._onChange()
     }
 
-    // Forward change & snapshot hooks, and block new automatic entries while shared feed is stale (>30s).
+    // Forward change, snapshot, and broker connection state across ALL 3 slots so
+    // TOTP/OTP verify, restore, reject, retry, expiry, and disconnect are always in sync.
+    let syncingConnection = false
     for (const dir of DIRECTIONS) {
       this.slots[dir].onChange = () => this._onChange()
       this.slots[dir].onSessionSnapshot = session => this._onSessionSnapshot(session)
       this.slots[dir].isEntryFeedBlocked = () => this.isFeedStale()
+      this.slots[dir].onConnectionChange = (verified, connection) => {
+        if (syncingConnection) return
+        syncingConnection = true
+        try {
+          for (const other of DIRECTIONS) {
+            if (other !== dir) this.slots[other].syncConnectionState(verified, connection)
+          }
+        } finally {
+          syncingConnection = false
+        }
+      }
     }
 
     // Default primaryDir to the most recently active/updated slot.

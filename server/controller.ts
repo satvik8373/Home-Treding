@@ -29,7 +29,19 @@ export class Controller {
   busy = false
   onChange: () => void = () => {}
   onSessionSnapshot: (session: TradingSession) => void = () => {}
+  onConnectionChange?: (verified: boolean, connection: BrokerConnection) => void
   isEntryFeedBlocked?: () => boolean
+  syncConnectionState(verified: boolean, connection: BrokerConnection): void {
+    this.verified = verified
+    this.connection = structuredClone(connection)
+    if (verified) this.connectionAttempt = 0
+  }
+  connectionState(): { verified: boolean; connection: BrokerConnection } {
+    return { verified: this.verified, connection: structuredClone(this.connection) }
+  }
+  private notifyConnectionChange(): void {
+    this.onConnectionChange?.(this.verified, structuredClone(this.connection))
+  }
   private connection: BrokerConnection = { phase: 'idle', message: 'Connect your mStock account.', checkedAt: null, nextRetryAt: null }
   private connectionAttempt = 0
   private connectionGeneration = 0
@@ -78,6 +90,7 @@ export class Controller {
         this.note('Broker session rejected or expired. Reconnect mStock to resume monitoring or reconcile.', 'error')
       }
       this.connection = { phase: 'rejected', message: 'mStock rejected the saved session or API key. Sign in again.', checkedAt: at, nextRetryAt: null, disconnectedAt: at }
+      this.notifyConnectionChange()
       this.onChange()
     }
     this.session = store.session()
@@ -157,6 +170,7 @@ export class Controller {
       this.session.brokerDisconnectedAt = disconnectedAt
     }
     this.connection = { phase: 'retrying', message: `Broker connection interrupted. Saved token retained; retrying automatically (attempt ${attempt}).`, checkedAt: at, nextRetryAt: at + delay, retryCount: attempt, disconnectedAt }
+    this.notifyConnectionChange()
     this.onChange()
   }
   snapshot(csrf = ''): AppState {
@@ -237,6 +251,7 @@ export class Controller {
         if (error instanceof BrokerError && error.definitive) {
           this.verified = false; this.feed.close()
           this.connection = { phase: 'rejected', message: `mStock account check failed: ${error.message}`, checkedAt: this.now(), nextRetryAt: null }
+          this.notifyConnectionChange()
           this.onChange()
         } else this.retryBrokerCheck()
         return
@@ -246,6 +261,7 @@ export class Controller {
       const wasTransient = this.transientDisconnect
       this.transientDisconnect = false
       this.connection = { phase: 'connected', message: 'Broker session verified. Market stream status is separate.', checkedAt: this.now(), nextRetryAt: null, retryCount: 0, disconnectedAt: null }
+      this.notifyConnectionChange()
       this.subscribe()
       const today = istDate(this.now())
       if (this.session && this.session.date !== today) {
@@ -344,15 +360,17 @@ export class Controller {
       // funds check encounters a transient outage instead of consuming the code again.
       try { this.store.saveBroker(credentials) } catch (error) { this.broker.credentials = previous; throw error }
       this.connectionGeneration++; this.feed.close(); this.marks = {}; this.broker.credentials = credentials; this.verified = false; this.auth = null
+      this.notifyConnectionChange()
       try { await this.broker.verifyAccount?.() }
       catch (error) {
         if (error instanceof BrokerError && error.definitive) {
-          this.connection = { phase: 'rejected', message: `mStock account check failed: ${error.message}`, checkedAt: this.now(), nextRetryAt: null }; this.onChange(); throw error
+          this.connection = { phase: 'rejected', message: `mStock account check failed: ${error.message}`, checkedAt: this.now(), nextRetryAt: null }; this.notifyConnectionChange(); this.onChange(); throw error
         }
         this.retryBrokerCheck(); return
       }
       this.verified = true; this.connectionAttempt = 0
       this.connection = { phase: 'connected', message: 'Broker session verified. Market stream status is separate.', checkedAt: this.now(), nextRetryAt: null }
+      this.notifyConnectionChange()
       this.subscribe(); this.onChange()
     })
   }
@@ -362,6 +380,7 @@ export class Controller {
     this.connectionGeneration++; this.auth = null; this.verified = false
     this.feed.close(); this.marks = {}; this.broker.credentials = null; this.store.saveBroker(null)
     this.connection = { phase: 'idle', message: 'Broker connection moved after verification in another workspace. Trading history remains here.', checkedAt: this.now(), nextRetryAt: null }
+    this.notifyConnectionChange()
     this.onChange()
   }
   async disconnect(): Promise<void> {
@@ -369,7 +388,7 @@ export class Controller {
       if (active(this.session) || hasExposure(this.session)) throw new Error('Stop and flatten the strategy before disconnecting.')
       this.connectionGeneration++
       if (this.connected()) await this.broker.logout?.()
-      this.feed.close(); this.verified = false; this.broker.credentials = null; this.store.saveBroker(null); this.marks = {}; this.connection = { phase: 'idle', message: 'Connect your mStock account.', checkedAt: null, nextRetryAt: null }; this.onChange()
+      this.feed.close(); this.verified = false; this.broker.credentials = null; this.store.saveBroker(null); this.marks = {}; this.connection = { phase: 'idle', message: 'Connect your mStock account.', checkedAt: null, nextRetryAt: null }; this.notifyConnectionChange(); this.onChange()
     })
   }
   async start(mode: Mode, direction: StrategyDirection = 'buy'): Promise<void> {
@@ -824,7 +843,7 @@ export class Controller {
     if (this.suspended) return
     if (this.auth && this.auth.expires <= this.now()) this.auth = null
     if (!this.verified && this.connection.phase === 'retrying' && !this.auth && !this.busy && this.now() >= (this.connection.nextRetryAt ?? Infinity)) { await this.restore(); return }
-    if (this.broker.credentials && this.broker.credentials.expiresAt <= this.now() && this.verified) { this.verified = false; this.feed.close(); this.onChange() }
+    if (this.broker.credentials && this.broker.credentials.expiresAt <= this.now() && this.verified) { this.verified = false; this.feed.close(); this.notifyConnectionChange(); this.onChange() }
     if (this.pumpTask) {
       if (this.stopRequested) this.repumpPending = true
       return this.pumpTask

@@ -238,7 +238,53 @@ test('Insights includes per-strategy BUY/SELL/BOTH breakdown, disk health, and b
 
     const disk = readDiskHealth(dir)
     assert.ok(disk && disk.totalBytes > 0 && typeof disk.warning === 'boolean')
-    assert.equal(ENGINE_VERSION, '2026.12.26-holiday-cap-v1')
+    assert.equal(ENGINE_VERSION, '2026.12.28-totp-sync-v1')
+  } finally {
+    store.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('TOTP verify syncs broker.connected and phase across all slots even when primaryDir changes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'n009-totp-sync-'))
+  const store = new Store(dir)
+  const now = istTime('2026-12-28', '09:16')
+  const saved = { apiKey: 'test-key', accessToken: 'test-token', account: 'TEST123', name: 'Test User', expiresAt: now + 86_400_000, authMethod: 'totp' as const }
+  const broker = new FakeBroker() as FakeBroker & {
+    login?: (u: string, p: string) => Promise<void>
+    verify?: (c: string, m: 'otp' | 'totp', k: string) => Promise<typeof saved>
+  }
+  broker.verify = async () => saved
+  const feed = { status: 'disconnected' as const, lastTickAt: null, connect() {}, close() {}, onMark: () => {}, onChange: () => {} }
+  const multi = new MultiEngine(broker, store, feed, () => now)
+  try {
+    // Save linked account so beginTotp(undefined) uses saved credentials, but start disconnected
+    store.saveBroker({ ...saved, expiresAt: now - 1000 })
+    broker.credentials = { ...saved, expiresAt: now - 1000 }
+    await multi.restore()
+    assert.equal(multi.snapshot('csrf').broker.connected, false)
+
+    // Verify via slots.buy (same instance server/http.ts captures at workspace creation)
+    const flowId = await multi.slots.buy.beginTotp(undefined)
+    await multi.slots.buy.verifyLogin(flowId, '123456', 'totp')
+
+    // Even after starting SELL (which switches primaryDir -> 'sell'), ALL 3 slots must report connected === true!
+    await multi.start('paper', 'sell')
+    const snap = multi.snapshot('csrf')
+    assert.equal(snap.broker.connected, true)
+    assert.equal(snap.broker.connection?.phase, 'connected')
+    assert.equal(multi.slots.buy.connected(), true)
+    assert.equal(multi.slots.sell.connected(), true)
+    assert.equal(multi.slots.both.connected(), true)
+
+    // Disconnecting from any slot clears connected state on ALL 3 slots
+    await multi.stop('sell')
+    await multi.slots.buy.disconnect()
+    const afterDisconnect = multi.snapshot('csrf')
+    assert.equal(afterDisconnect.broker.connected, false)
+    assert.equal(afterDisconnect.broker.connection?.phase, 'idle')
+    assert.equal(multi.slots.sell.connected(), false)
+    assert.equal(multi.slots.both.connected(), false)
   } finally {
     store.close()
     rmSync(dir, { recursive: true, force: true })
