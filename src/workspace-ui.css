@@ -4214,16 +4214,18 @@ tr:hover td {
 /* 4. Canvas Element */
 .fintech-chart-canvas-wrap {
   width: 100%;
-  min-height: 260px;
+  height: 320px;
+  min-height: 320px;
   position: relative;
   border-radius: 0;
-  overflow: visible;
-  background: transparent !important;
+  overflow: hidden;
+  background: #ffffff;
 }
 
 .chart-canvas-element {
   width: 100% !important;
   height: 100% !important;
+  min-height: 320px;
   display: block;
 }
 
