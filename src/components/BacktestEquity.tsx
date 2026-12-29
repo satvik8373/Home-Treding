@@ -51,7 +51,7 @@ export function BacktestEquity({ points }: { points: EquityPoint[] }) {
       <div className="panel-title">
         <h2>Cumulative P&L</h2>
         <span className="subtle">
-          5m marked value · assumed costs included · IST
+          1m marked value · assumed costs included · IST
         </span>
       </div>
       <div ref={host} className="bt-equity-canvas" />

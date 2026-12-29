@@ -1,6 +1,6 @@
 import { parse } from 'csv-parse/sync'
 import type { Candle, Contract, Fill, Mark, OrderIntent } from '../shared/model.ts'
-import { FIVE_MINUTES, istDate, istTime, parseBrokerTime } from './time.ts'
+import { ONE_MINUTE, istDate, istTime, parseBrokerTime } from './time.ts'
 import { validCandle } from './strategy.ts'
 import type { SavedBroker } from './store.ts'
 import { matchesOrderRow, rejectionSummary, sameTradingSymbol } from './orderIdentity.ts'
@@ -102,8 +102,8 @@ export class MStock implements TradingBroker {
   }
   async history(token: string, exchange: 'NSE' | 'NFO', day: string, now: number, includeForming = false, urgent = false): Promise<Candle[]> {
     const from = `${day} 09:15:00`, to = `${day} 15:30:00`
-    const path = `/instruments/historical/${exchange}/${encodeURIComponent(token)}/5minute?${new URLSearchParams({ from, to })}`
-    const intradayPath = `/instruments/intraday/${exchange === 'NFO' ? 2 : 1}/${encodeURIComponent(token)}/5minute`
+    const path = `/instruments/historical/${exchange}/${encodeURIComponent(token)}/minute?${new URLSearchParams({ from, to })}`
+    const intradayPath = `/instruments/intraday/${exchange === 'NFO' ? 2 : 1}/${encodeURIComponent(token)}/minute`
     let raw: unknown, usedIntraday = false
     try { raw = await this.dataCall(() => this.request(path, 'GET', undefined, true, false, 8000), urgent) }
     catch {
@@ -116,7 +116,7 @@ export class MStock implements TradingBroker {
       rows = record(await this.dataCall(() => this.request(intradayPath, 'GET', undefined, true, false, 8000), urgent)).candles
     }
     if (!Array.isArray(rows)) throw new BrokerError('mStock returned no candle array from either history endpoint.')
-    return normalizeCandles(rows, day, includeForming ? now + FIVE_MINUTES : now)
+    return normalizeCandles(rows, day, includeForming ? now + ONE_MINUTE : now)
   }
   private async loadMaster(day: string, urgent = false): Promise<void> {
     if (this.masterDate === day) return
@@ -214,15 +214,15 @@ export function normalizeCandles(raw: unknown, day: string, now: number, convent
   if (!parsed.length) return []
   // Infer only from the actual opening bar, never from a truncated recent window.
   const opening = parsed[0].timestamp
-  if (convention === 'auto' && opening !== first && opening !== first + FIVE_MINUTES) {
+  if (convention === 'auto' && opening !== first && opening !== first + ONE_MINUTE) {
     throw new BrokerError('The opening candle is missing. Reference levels cannot be guessed.')
   }
-  const closeLabeled = convention === 'close' || convention === 'auto' && opening === first + FIVE_MINUTES
+  const closeLabeled = convention === 'close' || convention === 'auto' && opening === first + ONE_MINUTE
   const byStart = new Map<number, Candle>()
   for (const { timestamp, values } of parsed) {
-    const start = timestamp - (closeLabeled ? FIVE_MINUTES : 0)
-    const candle = { start, end: start + FIVE_MINUTES, open: values[0], high: values[1], low: values[2], close: values[3] }
-    if (start >= first && candle.end <= last && (start - first) % FIVE_MINUTES === 0 && candle.end <= now && validCandle(candle)) byStart.set(start, candle)
+    const start = timestamp - (closeLabeled ? ONE_MINUTE : 0)
+    const candle = { start, end: start + ONE_MINUTE, open: values[0], high: values[1], low: values[2], close: values[3] }
+    if (start >= first && candle.end <= last && (start - first) % ONE_MINUTE === 0 && candle.end <= now && validCandle(candle)) byStart.set(start, candle)
   }
   return [...byStart.values()]
 }

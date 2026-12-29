@@ -476,8 +476,6 @@ export function createApp(
     const note = typeof req.body?.note === 'string' ? req.body.note : '';
     const extra = {
       spotRefClose: typeof req.body?.spotRefClose === 'number' ? req.body.spotRefClose : undefined,
-      ceDayLow: typeof req.body?.ceDayLow === 'number' ? req.body.ceDayLow : undefined,
-      peDayLow: typeof req.body?.peDayLow === 'number' ? req.body.peDayLow : undefined,
     };
     const entry = insights.saveNote(date, note, extra);
     res.json({ entry });

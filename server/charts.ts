@@ -8,7 +8,7 @@ import type {
 } from "../shared/model.ts";
 import type { MStock } from "./broker.ts";
 import { INDEX_TOKEN } from "./broker.ts";
-import { istDate, istTime } from "./time.ts";
+import { aggregateReference, istDate, istTime } from "./time.ts";
 
 type Context = {
   connected: boolean;
@@ -62,8 +62,8 @@ export class MarketCharts {
       if (!this.previews.has(previewKey)) {
         if (this.previews.size >= 8) this.previews.delete(this.previews.keys().next().value!);
         const download = this.broker.history(INDEX_TOKEN, 'NSE', date, this.now()).then(async bars => {
-          const reference = bars.find(bar => bar.start === istTime(date, '09:15'));
-          if (!reference) throw new Error('The official NIFTY opening candle is unavailable. ATM contracts cannot be guessed.');
+          const reference = aggregateReference(bars, date);
+          if (!reference) throw new Error('The official NIFTY opening candles (09:15–09:20) are unavailable. ATM contracts cannot be guessed.');
           return this.broker.contracts!(date, reference.close);
         }).catch(error => { this.previews.delete(previewKey); throw error });
         this.previews.set(previewKey, download);
@@ -171,7 +171,7 @@ export class MarketCharts {
       contract,
       preview: symbol !== 'NIFTY' && !leg,
       date,
-      interval: "5m",
+      interval: "1m",
       historyLoading: !!cache.historyTask,
       quoteLoading: !!cache.quoteTask,
       quoteAttemptAt: cache.quoteAt || undefined,

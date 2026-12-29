@@ -163,9 +163,8 @@ export function InsightsPanel({
                     <tr style={{ textAlign: 'left', color: '#64748b', borderBottom: '1px solid #e2e8f0' }}>
                       <th style={{ padding: '6px 8px' }}>Date</th>
                       <th style={{ padding: '6px 8px' }}>Regime</th>
-                      <th style={{ padding: '6px 8px' }}>Selected</th>
-                      <th style={{ padding: '6px 8px' }}>CE Ref / Low</th>
-                      <th style={{ padding: '6px 8px' }}>PE Ref / Low</th>
+                      <th style={{ padding: '6px 8px' }}>CE Ref</th>
+                      <th style={{ padding: '6px 8px' }}>PE Ref</th>
                       <th style={{ padding: '6px 8px' }}>Realized</th>
                       <th style={{ padding: '6px 8px' }}>Note</th>
                     </tr>
@@ -175,9 +174,8 @@ export function InsightsPanel({
                       <tr key={day.date} style={{ borderBottom: '1px solid #e2e8f0', color: '#0f172a' }}>
                         <td style={{ padding: '6px 8px', whiteSpace: 'nowrap' }}>{day.date}</td>
                         <td style={{ padding: '6px 8px', whiteSpace: 'nowrap' }}>{day.regime.replaceAll('_', ' ')}</td>
-                        <td style={{ padding: '6px 8px' }}>{day.selectedSide ?? '—'}</td>
-                        <td style={{ padding: '6px 8px', whiteSpace: 'nowrap' }}>{price(day.ceRefClose)} / {price(day.ceDayLow)}</td>
-                        <td style={{ padding: '6px 8px', whiteSpace: 'nowrap' }}>{price(day.peRefClose)} / {price(day.peDayLow)}</td>
+                        <td style={{ padding: '6px 8px', whiteSpace: 'nowrap' }}>{price(day.ceRefClose)}</td>
+                        <td style={{ padding: '6px 8px', whiteSpace: 'nowrap' }}>{price(day.peRefClose)}</td>
                         <td style={{ padding: '6px 8px', whiteSpace: 'nowrap' }}>{money(day.realizedPnl ?? null)}</td>
                         <td style={{ padding: '6px 8px' }}>{day.notes || '—'}</td>
                       </tr>

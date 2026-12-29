@@ -27,13 +27,13 @@ export const DATASET_SCHEMA = {
         CE: {
           type: "array",
           minItems: 1,
-          maxItems: 75,
+          maxItems: 375,
           items: { $ref: "#/$defs/candle" },
         },
         PE: {
           type: "array",
           minItems: 1,
-          maxItems: 75,
+          maxItems: 375,
           items: { $ref: "#/$defs/candle" },
         },
       },
@@ -66,7 +66,7 @@ export const DATASET_SCHEMA = {
         },
         end: {
           type: "integer",
-          description: "start + 300000 milliseconds. Only completed candles.",
+          description: "start + 60000 milliseconds. Only completed candles.",
         },
         open: { type: "number", exclusiveMinimum: 0 },
         high: { type: "number", exclusiveMinimum: 0 },

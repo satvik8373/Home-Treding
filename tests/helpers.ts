@@ -7,8 +7,13 @@ import { istTime } from '../server/time.ts'
 import { LEGACY_SETTINGS } from '../shared/settings.ts'
 
 export const DAY = '2026-10-26'
-export const bar = (time: string, close = 100): Candle => ({ start: istTime(DAY, time), end: istTime(DAY, time) + 300_000,
+export const bar = (time: string, close = 100): Candle => ({ start: istTime(DAY, time), end: istTime(DAY, time) + 60_000,
   open: 100, high: Math.max(110, close), low: Math.min(90, close), close })
+export const openingBars = (close = 100): Candle[] => Array.from({ length: 5 }, (_, i) => ({
+  start: istTime(DAY, '09:15') + i * 60_000,
+  end: istTime(DAY, '09:15') + (i + 1) * 60_000,
+  open: 100, high: Math.max(110, close), low: Math.min(90, close), close,
+}))
 export const contract = (side: 'CE' | 'PE'): Contract => ({ token: side === 'CE' ? '101' : '102', symbol: `NIFTY-TEST-${side}`,
   expiry: '2026-10-27', strike: 25000, lotSize: 65, side })
 export class MemoryStore {
@@ -41,7 +46,7 @@ export class FakeBroker implements TradingBroker {
   timeoutSubmission = false
   beforePlace: (() => void) | null = null
   async verifyAccount() {}
-  async history(token: string): Promise<Candle[]> { return this.candles.get(token) ?? [bar('09:15')] }
+  async history(token: string): Promise<Candle[]> { return this.candles.get(token) ?? openingBars() }
   async contracts(): Promise<[Contract, Contract]> { return [contract('CE'), contract('PE')] }
   async positions(): Promise<PositionRow[]> {
     if (this.positionFailure) throw new Error('Position request timed out.')

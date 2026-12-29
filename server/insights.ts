@@ -3,9 +3,7 @@ import { dirname, join } from 'node:path'
 import type { TradingSession } from '../shared/model.ts'
 import type { InsightsReport, MarketRegime, MemoryDayEntry, StrategyMemory, SuggestionItem } from '../shared/insights.ts'
 import { cycles, summarize } from '../shared/analytics.ts'
-import { entryModeOf, settingsFor } from '../shared/settings.ts'
 import { directionOf } from '../shared/strategy.ts'
-import { sameDayLow } from './strategy.ts'
 import type { BacktestRepository } from './backtest/service.ts'
 import type { SessionHistory } from './sessionHistory.ts'
 
@@ -24,39 +22,26 @@ const REGIME_LABELS: Record<MarketRegime, string> = {
 export function classifyRegime(entry: {
   ceRefClose?: number | null
   peRefClose?: number | null
-  ceDecisionClose?: number | null
-  peDecisionClose?: number | null
-  ceDayLow?: number | null
-  peDayLow?: number | null
-  ceDayHigh?: number | null
-  peDayHigh?: number | null
   spotRefClose?: number | null
-  spotDecisionClose?: number | null
+  tradesCount?: number
+  wins?: number
+  losses?: number
+  exitReasons?: Record<string, number>
 }): { regime: MarketRegime; detail: string } {
   const ceRef = entry.ceRefClose ?? null
   const peRef = entry.peRefClose ?? null
   if (!ceRef && !peRef && !entry.spotRefClose) {
     return { regime: 'awaiting_data', detail: 'No opening 09:20 reference captured yet for today.' }
   }
-  const ceRangePct = ceRef && entry.ceDayHigh != null && entry.ceDayLow != null ? (entry.ceDayHigh - entry.ceDayLow) / ceRef * 100 : 0
-  const peRangePct = peRef && entry.peDayHigh != null && entry.peDayLow != null ? (entry.peDayHigh - entry.peDayLow) / peRef * 100 : 0
-  const maxRangePct = Math.max(ceRangePct, peRangePct)
-  if (maxRangePct >= 35) {
-    return { regime: 'high_volatility', detail: `Observed intraday option range reached ${maxRangePct.toFixed(1)}% of opening close.` }
+  const slCount = entry.exitReasons?.STOP_LOSS ?? 0
+  const candleExits = (entry.exitReasons?.LOWER_CLOSE ?? 0) + (entry.exitReasons?.UPPER_CLOSE ?? 0)
+  if (slCount + candleExits >= 4) {
+    return { regime: 'high_volatility', detail: `Recorded ${slCount} stop-loss and ${candleExits} candle-close exits today.` }
   }
-  if (entry.spotRefClose != null && entry.spotDecisionClose != null && entry.spotRefClose > 0) {
-    const movePct = (entry.spotDecisionClose - entry.spotRefClose) / entry.spotRefClose * 100
-    if (movePct >= 0.15) return { regime: 'trending_up', detail: `NIFTY spot moved +${movePct.toFixed(2)}% from 09:20 to decision candle.` }
-    if (movePct <= -0.15) return { regime: 'trending_down', detail: `NIFTY spot moved ${movePct.toFixed(2)}% from 09:20 to decision candle.` }
+  if ((entry.tradesCount ?? 0) === 0) {
+    return { regime: 'range_bound', detail: 'Opening 09:20 levels locked; no breakout trades triggered yet.' }
   }
-  const ceMove = ceRef && entry.ceDecisionClose != null ? (entry.ceDecisionClose - ceRef) / ceRef * 100 : null
-  const peMove = peRef && entry.peDecisionClose != null ? (entry.peDecisionClose - peRef) / peRef * 100 : null
-  if (ceMove != null && peMove != null) {
-    if (ceMove >= 8 && ceMove > peMove + 5) return { regime: 'trending_up', detail: `CE gained +${ceMove.toFixed(1)}% vs PE ${peMove >= 0 ? '+' : ''}${peMove.toFixed(1)}% by decision time.` }
-    if (peMove >= 8 && peMove > ceMove + 5) return { regime: 'trending_down', detail: `PE gained +${peMove.toFixed(1)}% vs CE ${ceMove >= 0 ? '+' : ''}${ceMove.toFixed(1)}% by decision time.` }
-    if (Math.abs(ceMove) < 5 && Math.abs(peMove) < 5) return { regime: 'range_bound', detail: `Both CE (${ceMove.toFixed(1)}%) and PE (${peMove.toFixed(1)}%) stayed within ±5% of 09:20.` }
-  }
-  return { regime: 'range_bound', detail: 'No strong directional expansion observed yet relative to 09:20 levels.' }
+  return { regime: 'range_bound', detail: `Opening 09:20 levels locked with ${entry.tradesCount ?? 0} fill(s) recorded.` }
 }
 
 export class StrategyInsights {
@@ -112,21 +97,11 @@ export class StrategyInsights {
     const base = {
       date: session.date,
       updatedAt: this.now(),
-      spotRefClose: session.morningDecision?.spotRefClose ?? existing?.spotRefClose ?? null,
-      spotDecisionClose: session.morningDecision?.spotDecisionClose ?? existing?.spotDecisionClose ?? null,
+      spotRefClose: existing?.spotRefClose ?? null,
       ceSymbol: ce?.contract.symbol ?? existing?.ceSymbol ?? null,
       peSymbol: pe?.contract.symbol ?? existing?.peSymbol ?? null,
       ceRefClose: ce?.reference.close ?? existing?.ceRefClose ?? null,
       peRefClose: pe?.reference.close ?? existing?.peRefClose ?? null,
-      ceDecisionClose: ce?.decisionClose ?? existing?.ceDecisionClose ?? null,
-      peDecisionClose: pe?.decisionClose ?? existing?.peDecisionClose ?? null,
-      ceDayLow: ce ? (sameDayLow(ce, session.date) ?? existing?.ceDayLow ?? null) : (existing?.ceDayLow ?? null),
-      peDayLow: pe ? (sameDayLow(pe, session.date) ?? existing?.peDayLow ?? null) : (existing?.peDayLow ?? null),
-      ceDayHigh: ce?.dayLowDate === session.date ? (ce.dayHigh ?? existing?.ceDayHigh ?? null) : (existing?.ceDayHigh ?? null),
-      peDayHigh: pe?.dayLowDate === session.date ? (pe.dayHigh ?? existing?.peDayHigh ?? null) : (existing?.peDayHigh ?? null),
-      selectedSide: session.morningDecision?.selectedSide ?? existing?.selectedSide ?? null,
-      entryMode: entryModeOf(settingsFor(session)),
-      morningCloseRule: settingsFor(session).morningCloseRule ?? existing?.morningCloseRule,
       realizedPnl: session.pnlVerified ? round2(Object.values(session.legs).reduce((s, l) => s + (l?.realized ?? 0), 0)) : null,
       tradesCount: session.trades.length,
       wins: sessionCycles.filter(c => c.pnl > 0).length,
@@ -143,7 +118,7 @@ export class StrategyInsights {
     return entry
   }
 
-  saveNote(date: string, note: string, extra?: Partial<Pick<MemoryDayEntry, 'spotRefClose' | 'ceDayLow' | 'peDayLow'>>): MemoryDayEntry {
+  saveNote(date: string, note: string, extra?: Partial<Pick<MemoryDayEntry, 'spotRefClose'>>): MemoryDayEntry {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Choose a valid YYYY-MM-DD date.')
     const clean = note.trim().slice(0, 500)
     const memory = this.loadMemory()
@@ -159,8 +134,6 @@ export class StrategyInsights {
     }
     current.notes = clean
     if (extra?.spotRefClose != null && Number.isFinite(extra.spotRefClose) && extra.spotRefClose > 0) current.spotRefClose = round2(extra.spotRefClose)
-    if (extra?.ceDayLow != null && Number.isFinite(extra.ceDayLow) && extra.ceDayLow > 0) current.ceDayLow = round2(extra.ceDayLow)
-    if (extra?.peDayLow != null && Number.isFinite(extra.peDayLow) && extra.peDayLow > 0) current.peDayLow = round2(extra.peDayLow)
     current.updatedAt = this.now()
     current.regime = classifyRegime(current).regime
     if (idx >= 0) memory.days[idx] = current
@@ -217,7 +190,7 @@ export class StrategyInsights {
         severity: 'info',
         category: 'workflow',
         title: 'Capture today’s 09:20 levels first',
-        detail: 'No opening option candles are recorded in memory yet. Start in Paper mode to lock 09:20 levels and same-day low tracking.',
+        detail: 'No opening option candles are recorded in memory yet. Start in Paper mode to lock 09:20 reference closes.',
       })
     } else if (regimeInfo.regime === 'high_volatility') {
       dailySuggestions.push({
@@ -225,36 +198,27 @@ export class StrategyInsights {
         severity: 'warn',
         category: 'stoploss',
         title: 'Elevated intraday volatility detected',
-        detail: 'Wide option swings increase whipsaws on tight stops. Compare SL 30 pts vs 25 pts and Auto T2 = Low + 100 in Paper/Backtest before taking Live risk.',
-        evidence: regimeInfo.detail,
-      })
-    } else if (regimeInfo.regime === 'range_bound') {
-      dailySuggestions.push({
-        id: 'daily-range',
-        severity: 'info',
-        category: 'target',
-        title: 'Range-bound session — check target realism',
-        detail: 'On sideways days, Low + 90 pts may be ambitious if option range stays muted. Consider T1 at Entry + ₹20 and monitor Auto T2 = Low + 80 vs 90.',
+        detail: 'Frequent stops and candle-close exits observed. Compare wider reference stop-loss or entry cap in Paper/Backtest.',
         evidence: regimeInfo.detail,
       })
     } else {
       dailySuggestions.push({
-        id: 'daily-trend',
+        id: 'daily-range',
         severity: 'info',
-        category: 'entry',
-        title: `${REGIME_LABELS[regimeInfo.regime]} bias observed`,
-        detail: '09:40 single-side selection aligns with the stronger directional leg while avoiding counter-trend chop.',
+        category: 'target',
+        title: 'Classic 009 Breakout monitoring active',
+        detail: 'Signals evaluate every completed one-minute candle against the locked 09:15–09:20 reference closes.',
         evidence: regimeInfo.detail,
       })
     }
 
-    if (todayEntry?.ceDayLow != null && todayEntry.ceRefClose != null) {
+    if (todayEntry?.ceRefClose != null) {
       dailySuggestions.push({
         id: 'daily-memory-levels',
         severity: 'info',
         category: 'market',
         title: `Memory saved for ${todayEntry.date}`,
-        detail: `CE ref ₹${todayEntry.ceRefClose} (same-day low ₹${todayEntry.ceDayLow}) · PE ref ₹${todayEntry.peRefClose ?? '—'} (same-day low ₹${todayEntry.peDayLow ?? '—'}).`,
+        detail: `CE ref ₹${todayEntry.ceRefClose} · PE ref ₹${todayEntry.peRefClose ?? '—'}.`,
       })
     }
 
@@ -274,7 +238,7 @@ export class StrategyInsights {
           severity: 'action',
           category: 'stoploss',
           title: 'Stop-loss exits outnumber target hits',
-          detail: `${stopLossExits} SL exits vs ${target1Exits + target2Exits} target exits across ${closed.length} closed trades. Backtest widening SL from 20→25 or 30 pts and compare 09:40 Day-Low vs Classic Breakout.`,
+          detail: `${stopLossExits} SL exits vs ${target1Exits + target2Exits} target exits across ${closed.length} closed trades. Backtest widening the reference stop before taking Live risk.`,
           evidence: `SL: ${stopLossExits}, T1: ${target1Exits}, T2: ${target2Exits}`,
         })
       }
@@ -284,7 +248,7 @@ export class StrategyInsights {
           severity: 'info',
           category: 'protection',
           title: 'Frequent candle-close exits observed',
-          detail: `${lowerCloseExits} candle-close exits recorded. Test toggling "SL & Target only" (disableCandleExit) in Backtest to compare holding through minor pullbacks.`,
+          detail: `${lowerCloseExits} one-minute candle-close exits recorded. Review exit percent or max entries per leg in Backtest.`,
           evidence: `Candle exits: ${lowerCloseExits}`,
         })
       }
@@ -294,7 +258,7 @@ export class StrategyInsights {
           severity: 'action',
           category: 'target',
           title: 'Target 1 hit without reaching Target 2',
-          detail: `T1 triggered ${target1Exits} time(s) with 0 T2 completions. Compare Auto T2 = Low + 80 pts against Low + 90 or Low + 100 pts in Backtest.`,
+          detail: `T1 triggered ${target1Exits} time(s) with 0 T2 completions. Compare Target 2 points in Backtest.`,
           evidence: `T1: ${target1Exits}, T2: ${target2Exits}`,
         })
       }
@@ -304,7 +268,7 @@ export class StrategyInsights {
           severity: 'warn',
           category: 'entry',
           title: 'Manual interventions recorded',
-          detail: `${manualExits} manual exit/switch order(s) logged. Review those dates in Memory to check if the 09:40 close rule (option vs spot) matches your discretionary read.`,
+          detail: `${manualExits} manual exit/switch order(s) logged. Review those dates in Memory.`,
         })
       }
       if (Math.abs(cePnl - pePnl) > 0 && closed.length >= 4) {

@@ -12,7 +12,7 @@ import { dateRange } from '../server/backtest/validation.ts'
 const TODAY = '2026-10-28', NOW = istTime(TODAY, '16:00')
 function setup() {
   const repo = new MemoryRepository(), calls: string[] = []
-  const bars: Candle[] = Array.from({ length: 75 }, (_, i) => ({ start: istTime(DAY, '09:15') + i * 300_000, end: istTime(DAY, '09:20') + i * 300_000, open: 100, high: 110, low: 90, close: 100 }))
+  const bars: Candle[] = Array.from({ length: 375 }, (_, i) => ({ start: istTime(DAY, '09:15') + i * 60_000, end: istTime(DAY, '09:16') + i * 60_000, open: 100, high: 110, low: 90, close: 100 }))
   const context = { connected: true, account: 'test-account', session: null }
   const broker = {
     async history(token: string, _exchange: string, date: string) { calls.push(`${date}:${token}`); return bars.map(bar => ({ ...bar, start: bar.start + Date.parse(date) - Date.parse(DAY), end: bar.end + Date.parse(date) - Date.parse(DAY) })) },
@@ -33,8 +33,8 @@ async function done(service: HistoricalData, id: string) {
 test('past spot data is fetched and saved without substituting today’s contracts', async () => {
   const f = setup(), job = await done(f.service, f.service.start({ startDate: DAY, endDate: DAY }).id)
   assert.equal(job.rows[0].status, 'spot_only')
-  assert.equal(job.rows[0].spotBars, 75)
-  assert.equal(f.service.spot(DAY)!.candles.length, 75)
+  assert.equal(job.rows[0].spotBars, 375)
+  assert.equal(f.service.spot(DAY)!.candles.length, 375)
   assert.deepEqual(f.calls, [`${DAY}:26000`])
   assert.equal(f.repo.get(`backtest:archive:${DAY}`), null)
 })
@@ -68,12 +68,12 @@ test('only an exact-day archived master can select historical ATM contracts', as
 test('failed or gapped option downloads retain spot data without creating a backtest archive', async () => {
   const f = setup(), history = f.broker.history.bind(f.broker)
   f.service.importContracts({ version: 1, days: [{ date: DAY, contracts: { CE: contract('CE'), PE: contract('PE') } }] })
-  f.broker.history = async (token, exchange, date) => (await history(token, exchange, date)).filter((_bar, index) => token !== '101' || index !== 2)
+  f.broker.history = async (token, exchange, date) => (await history(token, exchange, date)).filter((_bar, index) => token !== '101' || index !== 6)
   const job = await done(f.service, f.service.start({ startDate: DAY, endDate: DAY }).id)
   assert.equal(job.rows[0].status, 'spot_only')
-  assert.match(job.rows[0].message, /missing five-minute candle/)
+  assert.match(job.rows[0].message, /missing one-minute candle/)
   assert.equal(f.repo.get(`backtest:archive:${DAY}`), null)
-  assert.equal(f.service.spot(DAY)!.candles.length, 75)
+  assert.equal(f.service.spot(DAY)!.candles.length, 375)
 })
 
 test('weekends are skipped and malformed ranges and metadata are rejected before reads', async () => {
@@ -125,7 +125,7 @@ test('retry reuses complete spot days and bundle exports real coverage without i
   assert.equal(job.startDate, DAY)
   assert.equal(job.endDate, DAY)
   const bundle = f.service.bundle(job.id)
-  assert.equal(bundle.days[0].spot!.candles.length, 75)
+  assert.equal(bundle.days[0].spot!.candles.length, 375)
   assert.equal(bundle.days[0].options, null)
   assert.equal(bundle.days[0].coverage, 'spot_only')
   assert.throws(() => f.service.bundle('other-job'), /no longer/)
@@ -150,7 +150,7 @@ test('a partial refresh cannot replace a complete broker option archive', async 
   f.service.importContracts({ version: 1, days: [{ date: DAY, contracts: { CE: contract('CE'), PE: contract('PE') } }] });
   await done(f.service, f.service.start({ startDate: DAY, endDate: DAY }).id);
   const original = f.repo.get(`backtest:archive:${DAY}`);
-  f.broker.history = async (token, exchange, date) => (await history(token, exchange, date)).slice(0, token === '26000' ? 75 : 1);
+  f.broker.history = async (token, exchange, date) => (await history(token, exchange, date)).slice(0, token === '26000' ? 375 : 5);
   const job = await done(f.service, f.service.start({ startDate: DAY, endDate: DAY }).id);
   assert.equal(job.rows[0].status, 'ready');
   assert.match(job.rows[0].message, /complete broker archive retained/);
@@ -163,8 +163,8 @@ test('rebuilt backtesting uses one fetch-and-replay job and reports spot-only ra
   let job = service.job(started.id)
   for (let i = 0; i < 100 && job.status === 'running'; i++) { await new Promise(resolve => setImmediate(resolve)); job = service.job(started.id) }
   assert.equal(job.status, 'blocked')
-  assert.equal(job.result!.engine, 'nifty-009-daylow-v1')
+  assert.equal(job.result!.engine, 'nifty-009-ohlc-v8')
   assert.equal(job.result!.summary.sessions, 0)
-  assert.equal(f.service.spot(DAY)!.candles.length, 75)
+  assert.equal(f.service.spot(DAY)!.candles.length, 375)
   assert.deepEqual(f.calls, [`${DAY}:26000`])
 })

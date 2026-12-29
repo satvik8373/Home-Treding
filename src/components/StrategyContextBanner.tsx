@@ -91,7 +91,7 @@ export function StrategyContextBanner({
             </div>
             <div>
               <dt>Reference Candle</dt>
-              <dd>09:15–09:20 (5-min close)</dd>
+              <dd>09:15–09:20 (1-min bars)</dd>
             </div>
             <div>
               <dt>Breakout / Exit</dt>

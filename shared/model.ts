@@ -53,8 +53,6 @@ export interface Position {
   target1Remaining: number;
   entryQuantity: number;
   direction?: 'buy' | 'sell';
-  entryDayLow?: number | null;
-  entryDecisionClose?: number | null;
 }
 export interface LegManualOverride {
   target1?: number | null;
@@ -62,24 +60,10 @@ export interface LegManualOverride {
   stopLoss?: number | null;
   updatedAt: number;
 }
-export interface MorningDecision {
-  date: string;
-  time: string;
-  rule: string;
-  selectedSide: Side | null;
-  spotRefClose?: number | null;
-  spotDecisionClose?: number | null;
-  ceRefClose?: number | null;
-  ceDecisionClose?: number | null;
-  peRefClose?: number | null;
-  peDecisionClose?: number | null;
-  explanation: string;
-  evaluatedAt: number;
-}
 export interface ManualIntervention {
   id: string;
   at: number;
-  action: 'exit_leg' | 'switch_side' | 'force_entry' | 'override_levels' | 'pause_auto' | 'update_protection';
+  action: 'exit_leg' | 'switch_side' | 'force_entry' | 'override_levels' | 'update_protection';
   side?: Side;
   detail: string;
 }
@@ -99,12 +83,6 @@ export interface Leg {
   exitReason: Exclude<Reason, "BREAKOUT"> | null;
   pendingDirection?: 'buy' | 'sell' | null;
   pendingBreakout?: { candle: Candle; evaluatedAt: number } | null;
-  dayLow?: number | null;
-  dayLowAt?: number | null;
-  dayLowDate?: string | null;
-  dayHigh?: number | null;
-  decisionClose?: number | null;
-  decisionEvaluatedAt?: number | null;
   manualOverride?: LegManualOverride | null;
 }
 export interface OrderIntent {
@@ -173,9 +151,7 @@ export interface TradingSession {
   claimPnl?: number;
   claimAt?: number;
   claimWarning?: string | null;
-  morningDecision?: MorningDecision | null;
   manualInterventions?: ManualIntervention[];
-  autoEntriesPaused?: boolean;
   brokerDisconnectedAt?: number | null;
   trades: Trade[];
   activity: Activity[];
@@ -230,7 +206,7 @@ export interface MarketChart {
   token: string;
   title: string;
   date: string;
-  interval: "5m";
+  interval: "1m";
   candles: Candle[];
   quote: MarketQuote | null;
   historyUpdatedAt: number | null;
@@ -250,6 +226,6 @@ export const RULES = {
   target2: 40,
   referenceStart: "09:15",
   referenceEnd: "09:20",
-  firstSignal: "09:25",
+  firstSignal: "09:21",
   cutoff: "15:10",
 } as const;

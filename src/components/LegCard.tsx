@@ -1,6 +1,6 @@
 import { useState } from 'react'
-import { positionPnl, effectiveStopPrice, directionOf } from '../../shared/strategy'
-import { resolveTarget, targetLabel } from '../../shared/targets'
+import { positionPnl, referenceStop, directionOf } from '../../shared/strategy'
+import { targetPrice, targetLabel } from '../../shared/targets'
 import { ArrowDownLeft, ArrowUpRight } from 'lucide-react'
 import type { Leg, Mark, Side, TradingSession } from '../../shared/model'
 import { freshMark } from '../../shared/market'
@@ -44,9 +44,9 @@ export function LegCard({
 }) {
   const fresh = freshMark(mark, now)
   const position = leg?.position
-  const day = new Date(now + 330 * 60_000).toISOString().slice(0, 10)
-  const sameDayLow = leg && leg.dayLowDate === day && leg.dayLow != null ? leg.dayLow : null
-  const entryDayLow = position?.entryDayLow ?? sameDayLow
+  const short = directionOf(settings) === 'sell'
+  const isBoth = directionOf(settings) === 'both'
+  const posDir = position?.direction
 
   const [t1Draft, setT1Draft] = useState('')
   const [t2Draft, setT2Draft] = useState('')
@@ -55,19 +55,19 @@ export function LegCard({
   const targetDisplay = (target: 1 | 2) => {
     if (!position || (target === 1 && !settings.target1Lots)) return '—'
     const manualOverride = target === 1 ? leg?.manualOverride?.target1 : leg?.manualOverride?.target2
-    const resolved = resolveTarget(settings, target, position.average, position.direction, { dayLow: entryDayLow, manualOverride })
-    if (resolved.price != null) return `${price(resolved.price)}${resolved.source === 'manual' ? ' (manual)' : resolved.source === 'auto' ? ' (auto)' : ''}`
-    if (resolved.source === 'skipped') return 'Skipped (≤ entry)'
-    return targetLabel(settings, target)
+    if (manualOverride != null && Number.isFinite(manualOverride) && manualOverride > 0) {
+      return `${price(manualOverride)} (manual)`
+    }
+    const level = targetPrice(settings, target, position.average, posDir)
+    return level != null ? price(level) : targetLabel(settings, target)
   }
 
   const activeStop = position && leg
-    ? effectiveStopPrice({
-        referenceClose: leg.reference.close,
-        entryPrice: position.average,
-        decisionClose: position.entryDecisionClose ?? leg.decisionClose,
-        manualStopLoss: leg.manualOverride?.stopLoss,
-      }, settings, position.direction)
+    ? leg.manualOverride?.stopLoss != null && Number.isFinite(leg.manualOverride.stopLoss) && leg.manualOverride.stopLoss > 0
+      ? leg.manualOverride.stopLoss
+      : (settings.stopLossPoints ?? 0) > 0
+        ? referenceStop(leg.reference.close, settings, posDir)
+        : null
     : null
 
   const pnl = position && fresh ? positionPnl(position, mark.price, settings) : null
@@ -128,7 +128,7 @@ export function LegCard({
             </span>
           )}
           <span className={`tag ${position ? 'positive' : ''}`}>
-            {position ? 'Long' : leg ? 'Watching' : 'Waiting'}
+            {position ? (posDir === 'sell' || (!posDir && short) ? 'Short' : 'Long') : leg ? 'Watching' : 'Waiting'}
           </span>
         </div>
       </div>
@@ -157,19 +157,17 @@ export function LegCard({
 
       <dl className="leg-values">
         <div>
-          <dt>09:20 Ref</dt>
+          <dt>Reference</dt>
           <dd>{price(leg?.reference.close)}</dd>
         </div>
         <div>
-          <dt>Day low (today)</dt>
-          <dd>{price(sameDayLow)}</dd>
+          <dt>{isBoth ? 'Upper (+)' : short ? 'Upper exit' : 'Breakout'}</dt>
+          <dd>{price(leg?.upper)}</dd>
         </div>
-        {leg?.decisionClose != null && (
-          <div>
-            <dt>{settings.decisionTime ?? '09:40'} close</dt>
-            <dd>{price(leg.decisionClose)}</dd>
-          </div>
-        )}
+        <div>
+          <dt>{isBoth ? 'Lower (−)' : short ? 'Breakout' : 'Lower exit'}</dt>
+          <dd>{price(leg?.lower)}</dd>
+        </div>
         <div>
           <dt>Avg fill</dt>
           <dd>{price(position?.average)}</dd>

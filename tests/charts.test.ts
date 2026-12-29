@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { MarketCharts } from "../server/charts.ts";
 import { MStock } from "../server/broker.ts";
 import { chartCandles, chartTime, tradeMarkers } from "../src/lib/chartData.ts";
-import { bar, contract, DAY, fixture } from "./helpers.ts";
+import { bar, contract, DAY, fixture, openingBars } from "./helpers.ts";
 import { istTime } from "../server/time.ts";
 import type { Trade, TradingSession } from "../shared/model.ts";
 
@@ -123,7 +123,7 @@ test("display can include the broker’s forming candle; signal history stays co
         data: {
           candles: [
             [`${DAY}T09:15:00+05`, 100, 110, 90, 100],
-            [`${DAY}T09:20:00+05`, 100, 110, 90, 101],
+            [`${DAY}T09:16:00+05`, 100, 110, 90, 101],
           ],
         },
       }),
@@ -140,11 +140,11 @@ test("display can include the broker’s forming candle; signal history stays co
   first.credentials = credentials;
   second.credentials = credentials;
   assert.equal(
-    (await first.history("1", "NFO", DAY, istTime(DAY, "09:23"))).length,
+    (await first.history("1", "NFO", DAY, istTime(DAY, "09:16") + 30_000)).length,
     1,
   );
   assert.equal(
-    (await second.history("1", "NFO", DAY, istTime(DAY, "09:23"), true)).length,
+    (await second.history("1", "NFO", DAY, istTime(DAY, "09:16") + 30_000, true)).length,
     2,
   );
 });
@@ -231,7 +231,7 @@ test('a stalled history download cannot delay a fresh chart quote', async () => 
 test('CALL/PUT previews use the official opening close without starting the strategy', async () => {
   let masters = 0;
   const service = new MarketCharts({
-    history: async () => [bar('09:15')],
+    history: async () => openingBars(),
     contracts: async (_date, spot) => { masters++; assert.equal(spot, 100); return [contract('CE'), contract('PE')] },
     request: async () => ({ 'NFO:NIFTY-TEST-CE': { last_price: 100, ohlc: {} }, 'NFO:NIFTY-TEST-PE': { last_price: 101, ohlc: {} } }),
   }, () => ({ connected: true, account: 'test', session: null }), () => istTime(DAY, '10:00'));

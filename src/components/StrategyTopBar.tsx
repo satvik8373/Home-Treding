@@ -99,9 +99,9 @@ export function StrategyTopBar({
         <span className="focus-chip" title="ATM strike locked at 09:20 IST">
           <strong>ATM</strong> {session?.atm?.toLocaleString('en-IN') ?? '09:20'}
         </span>
-        <span className="focus-chip" title="Decision candle time">
+        <span className="focus-chip" title="Signal timeframe">
           <Clock size={11} />
-          <strong>Decision</strong> {settings.decisionTime ?? '09:40'}
+          <strong>TF</strong> 1m
         </span>
         <span className="focus-chip" title="Order quantity and product type">
           <strong>Size</strong> {settings.entryLots} lots · {productFor(settings)}

@@ -4,12 +4,12 @@ import type { TradingSession } from '../../shared/model.ts'
 import { RULES } from '../../shared/model.ts'
 import type { MStock } from '../broker.ts'
 import { INDEX_TOKEN } from '../broker.ts'
-import { istDate, istTime } from '../time.ts'
+import { aggregateReference, istDate, istTime } from '../time.ts'
 import { dateRange, dataset, options, tradingDate } from './validation.ts'
 import { ENGINE, replay, report } from './replay.ts'
 import { nonSessionReason } from './calendar.ts'
 import type { HistoricalData } from './historical.ts'
-import { DEFAULT_SETTINGS, validateSettings } from '../../shared/settings.ts'
+import { DEFAULT_SETTINGS, SELL_DEFAULT_SETTINGS, BOTH_DEFAULT_SETTINGS, validateSettings } from '../../shared/settings.ts'
 import type { StrategySettings } from '../../shared/settings.ts'
 
 export interface BacktestRepository { get<T>(key: string): T | null; put(key: string, value: unknown): void; keys(prefix: string): string[] }
@@ -60,7 +60,7 @@ export class Backtests {
     const body = input as Record<string, unknown> | null
     const dates = dateRange(body?.startDate, body?.endDate, this.now()), config = options(body?.options ?? {})
     if (body?.strategy !== undefined && !['buy', 'sell', 'both'].includes(String(body.strategy))) throw new Error('Choose the Buy, Sell, or Both strategy.')
-    config.strategySettings ??= validateSettings(this.repository.get('strategy:settings') ?? DEFAULT_SETTINGS)
+    config.strategySettings ??= validateSettings(this.repository.get(body?.strategy === 'sell' ? 'strategy:settings:sell' : body?.strategy === 'both' ? 'strategy:settings:both' : 'strategy:settings') ?? (body?.strategy === 'sell' ? SELL_DEFAULT_SETTINGS : body?.strategy === 'both' ? BOTH_DEFAULT_SETTINGS : DEFAULT_SETTINGS))
     const id = randomUUID(), job: BacktestJob = { id, startDate: dates[0], endDate: dates.at(-1), status: 'running', completed: 0, total: dates.length, message: 'Checking original option data…', result: null }
     this.records.set(id, { job, datasets: [] }); this.running = true
     while (this.records.size > 10) this.records.delete(this.records.keys().next().value!)
@@ -98,7 +98,7 @@ export class Backtests {
     const saved = this.archive(date), context = this.context()
     if (saved && (completeDataset(saved) || date !== istDate(this.now()) || !context.connected || this.history)) return dataset(saved, this.now(), saved.source)
     if (this.history || date !== istDate(this.now()) || !context.connected) throw new Error('No saved historical ATM option data. Import the original CALL + PUT candles for this date.')
-    const spot = (await this.broker.history(INDEX_TOKEN, 'NSE', date, this.now())).find(bar => bar.start === istTime(date, RULES.referenceStart))
+    const spot = aggregateReference(await this.broker.history(INDEX_TOKEN, 'NSE', date, this.now()), date)
     if (!spot) throw new Error('NIFTY opening reference unavailable.')
     const [ce, pe] = await this.broker.contracts(date, spot.close)
     const candles = { CE: await this.broker.history(ce.token, 'NFO', date, this.now()), PE: await this.broker.history(pe.token, 'NFO', date, this.now()) }

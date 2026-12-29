@@ -3,7 +3,7 @@ import type { BacktestDataset, HistoricalDateResult, HistoricalFetchJob } from '
 import type { Candle, Contract, TradingSession } from '../../shared/model.ts'
 import type { MStock } from '../broker.ts'
 import { INDEX_TOKEN, resolveContracts } from '../broker.ts'
-import { isTradingDay, istDate, istTime } from '../time.ts'
+import { aggregateReference, isTradingDay, istDate, istTime, ONE_MINUTE } from '../time.ts'
 import { dataset, dateRange, historicalContracts, SIDES, tradingDate } from './validation.ts'
 import type { BacktestRepository } from './service.ts'
 import { DATASET_SCHEMA } from './schema.ts'
@@ -40,7 +40,7 @@ export class HistoricalData {
   spot(date: string): { date: string; capturedAt: number; candles: Candle[] } | null { return this.repository.get(`history:spot:${tradingDate(date)}`) }
   bundle(id: string) {
     const job = this.job(id)
-    return { version: 1, kind: 'nifty-009-history', interval: '5minute', timezone: 'Asia/Kolkata', exportedAt: this.now(), job,
+    return { version: 1, kind: 'nifty-009-history', interval: 'minute', timezone: 'Asia/Kolkata', exportedAt: this.now(), job,
       days: job.rows.map(row => ({ date: row.date, coverage: row.status, spot: this.spot(row.date), options: ['ready', 'partial'].includes(row.status) ? this.repository.get<BacktestDataset>(`backtest:archive:${row.date}`) : null })) }
   }
   importContracts(input: unknown): { dates: string[] } {
@@ -113,9 +113,9 @@ export class HistoricalData {
     const saved = this.repository.get<BacktestDataset>(`backtest:archive:${date}`)
     const result: HistoricalDateResult = { date, status: 'unavailable', spotBars: 0, ceBars: 0, peBars: 0, message: '', capturedAt: this.now() }
     const cached = this.spot(date)
-    const completeSpot = cached?.candles.length === 75 && cached.candles.every((bar, index) => bar.start === istTime(date, '09:15') + index * 300_000 && bar.end === bar.start + 300_000)
+    const completeSpot = cached?.candles.length === 375 && cached.candles.every((bar, index) => bar.start === istTime(date, '09:15') + index * ONE_MINUTE && bar.end === bar.start + ONE_MINUTE)
     const spot = date < istDate(this.now()) && completeSpot ? cached.candles : await this.broker.history(INDEX_TOKEN, 'NSE', date, this.now()); this.unchanged(account)
-    const opening = spot.find(bar => bar.start === istTime(date, '09:15'))
+    const opening = aggregateReference(spot, date)
     if (!opening) throw new Error('Official NIFTY opening reference unavailable for this date.')
     this.repository.put(`history:spot:${date}`, { date, capturedAt: this.now(), candles: spot })
     result.spotBars = spot.length; result.status = 'spot_only'

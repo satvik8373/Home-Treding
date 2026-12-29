@@ -15,8 +15,8 @@ const describe = (value: unknown): unknown => {
   return { type: typeof value }
 }
 for (const path of [
-  `/instruments/historical/NSE/26000/5minute?${new URLSearchParams({ from: `${day} 09:15:00`, to: `${day} 15:30:00` })}`,
-  '/instruments/intraday/1/26000/5minute',
+  `/instruments/historical/NSE/26000/minute?${new URLSearchParams({ from: `${day} 09:15:00`, to: `${day} 15:30:00` })}`,
+  '/instruments/intraday/1/26000/minute',
 ]) {
   try { console.log(JSON.stringify({ endpoint: path.split('?')[0], shape: describe(await broker.request(path)) })) }
   catch (error) { console.log(JSON.stringify({ endpoint: path.split('?')[0], error: error instanceof Error ? error.message : 'Request failed' })) }

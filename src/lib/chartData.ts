@@ -44,7 +44,7 @@ export function tradeMarkers(
     >();
   for (const trade of trades) {
     if (trade.symbol !== symbol) continue;
-    const at = Math.floor(trade.at / 300_000) * 300_000;
+    const at = Math.floor(trade.at / 60_000) * 60_000;
     if (!starts.has(at)) continue;
     const key = `${at}:${trade.transaction}`,
       previous = groups.get(key);

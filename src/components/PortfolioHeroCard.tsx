@@ -152,13 +152,6 @@ export function PortfolioHeroCard({
           </div>
         )}
 
-        {session?.autoEntriesPaused && !claimedStop && (
-          <div className="hero-limit-notice" role="status">
-            <Info size={13} />
-            <span>Automatic entries paused for today after manual intervention.</span>
-          </div>
-        )}
-
         {feedStale && locked && (
           <div className="hero-limit-notice" role="status">
             <AlertCircle size={13} />

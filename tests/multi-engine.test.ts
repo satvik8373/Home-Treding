@@ -238,7 +238,7 @@ test('Insights includes per-strategy BUY/SELL/BOTH breakdown, disk health, and b
 
     const disk = readDiskHealth(dir)
     assert.ok(disk && disk.totalBytes > 0 && typeof disk.warning === 'boolean')
-    assert.equal(ENGINE_VERSION, '2026.12.28-totp-sync-v1')
+    assert.equal(ENGINE_VERSION, '2026.12.29-classic-1m-v1')
   } finally {
     store.close()
     rmSync(dir, { recursive: true, force: true })

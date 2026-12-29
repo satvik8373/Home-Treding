@@ -107,7 +107,7 @@ test('readonly token allows GET /api/state with csrf and sensitive fields stripp
       csrf: 'secret-csrf',
       serverTime: 123,
       broker: { connected: true, account: 'ACCT123', apiKey: 'APIKEY123', funds: 50000, nested: { clientCode: 'CC99', credentials: { token: 'TOK1' } } },
-      session: { id: 's1', date: '2026-12-26', account: 'ACCT123', strategy: 'morning_940', note: `leak ${env.N009_GATEWAY_SECRET} ${env.N009_DASHBOARD_PASSWORD}` },
+      session: { id: 's1', date: '2026-12-26', account: 'ACCT123', strategy: 'buy', note: `leak ${env.N009_GATEWAY_SECRET} ${env.N009_DASHBOARD_PASSWORD}` },
     }), { headers: { 'content-type': 'application/json' } })
   }))
   const res = await fetch(`${root}/api/gateway?route=state&path=state`, { headers: { authorization: `Bearer ${readonlyEnv.N009_READONLY_TOKEN}` } })
@@ -120,7 +120,7 @@ test('readonly token allows GET /api/state with csrf and sensitive fields stripp
   assert.equal(body.csrf, undefined)
   assert.equal(body.broker.connected, true)
   assert.equal(body.session.id, 's1')
-  assert.equal(body.session.strategy, 'morning_940')
+  assert.equal(body.session.strategy, 'buy')
   for (const h of seenHeaders) {
     assert.equal(h.get('authorization'), null)
     assert.equal(h.get('cookie'), null)

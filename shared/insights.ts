@@ -1,5 +1,3 @@
-import type { Side } from './model.ts'
-
 export type MarketRegime =
   | 'trending_up'
   | 'trending_down'
@@ -11,20 +9,10 @@ export interface MemoryDayEntry {
   date: string
   updatedAt: number
   spotRefClose?: number | null
-  spotDecisionClose?: number | null
   ceSymbol?: string | null
   peSymbol?: string | null
   ceRefClose?: number | null
   peRefClose?: number | null
-  ceDecisionClose?: number | null
-  peDecisionClose?: number | null
-  ceDayLow?: number | null
-  peDayLow?: number | null
-  ceDayHigh?: number | null
-  peDayHigh?: number | null
-  selectedSide?: Side | null
-  entryMode?: string
-  morningCloseRule?: string
   regime: MarketRegime
   realizedPnl?: number | null
   tradesCount: number

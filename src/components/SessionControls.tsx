@@ -162,7 +162,7 @@ export function SessionControls({
             <div><dt>Broker product</dt><dd>{productFor(settings) === 'MIS' ? 'Day Trade · MIS' : 'Carry Forward · NRML'}</dd></div>
             <div>
               <dt>Signal candle</dt>
-              <dd>5 minutes</dd>
+              <dd>1 minute</dd>
             </div>
             <div>
               <dt>Reference close</dt>

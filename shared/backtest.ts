@@ -7,7 +7,6 @@ export interface BacktestDataset {
   spotReferenceClose: number;
   contracts: Record<Side, Contract>;
   candles: Record<Side, Candle[]>;
-  spotCandles?: Candle[];
   source: "broker" | "import";
   capturedAt: number;
   contractSource?: 'broker' | 'import' | 'session' | 'master-snapshot';
@@ -59,8 +58,6 @@ export interface BacktestDay {
   expiry: string;
   lotSize: number;
   reference: Record<Side, { close: number; upper: number; lower: number }>;
-  dayLow?: Partial<Record<Side, number | null>>;
-  morningDecision?: { time: string; rule: string; selectedSide: Side | null; explanation: string } | null;
   fills: BacktestFill[];
   cycles: BacktestCycle[];
   equity: EquityPoint[];

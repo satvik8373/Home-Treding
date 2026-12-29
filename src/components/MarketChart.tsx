@@ -109,14 +109,14 @@ export function MarketChart({
 
   const points = useMemo(() => chartCandles(payload?.candles ?? []), [payload?.candles]);
 
-  const dayHigh = useMemo(() => {
+  const chartHigh = useMemo(() => {
     if (payload?.candles && payload.candles.length > 0) {
       return Math.max(...payload.candles.map((c) => c.high));
     }
     return payload?.quote?.high ?? null;
   }, [payload]);
 
-  const dayLow = useMemo(() => {
+  const chartLow = useMemo(() => {
     if (payload?.candles && payload.candles.length > 0) {
       return Math.min(...payload.candles.map((c) => c.low));
     }
@@ -129,12 +129,22 @@ export function MarketChart({
   const average = leg?.position?.average;
   const target1Remaining = leg?.position?.target1Remaining;
   const short = directionOf(settings) === 'sell';
-  const stopLevel =
+  const manualStop = leg?.manualOverride?.stopLoss != null && Number.isFinite(leg.manualOverride.stopLoss) && leg.manualOverride.stopLoss > 0
+    ? leg.manualOverride.stopLoss
+    : null;
+  const manualT1 = leg?.manualOverride?.target1 != null && Number.isFinite(leg.manualOverride.target1) && leg.manualOverride.target1 > 0
+    ? leg.manualOverride.target1
+    : null;
+  const manualT2 = leg?.manualOverride?.target2 != null && Number.isFinite(leg.manualOverride.target2) && leg.manualOverride.target2 > 0
+    ? leg.manualOverride.target2
+    : null;
+  const stopLevel = manualStop ?? (
     referenceClose != null && (settings.stopLossPoints ?? 0) > 0
       ? referenceStop(referenceClose, settings, leg?.position?.direction)
-      : null;
-  const target1Level = average != null ? targetPrice(settings, 1, average, leg?.position?.direction) : null;
-  const target2Level = average != null ? targetPrice(settings, 2, average, leg?.position?.direction) : null;
+      : null
+  );
+  const target1Level = manualT1 ?? (average != null ? targetPrice(settings, 1, average, leg?.position?.direction) : null);
+  const target2Level = manualT2 ?? (average != null ? targetPrice(settings, 2, average, leg?.position?.direction) : null);
   const markerSpec = JSON.stringify(
     payload ? tradeMarkers(trades, payload.candles, payload.title) : [],
   );
@@ -307,14 +317,14 @@ export function MarketChart({
           ? [
             {
               value: target1Level,
-              label: target1Remaining ? 'T1' : 'T1 filled',
+              label: target1Remaining ? (manualT1 != null ? 'T1 (manual)' : 'T1') : 'T1 filled',
               color: '#16a34a',
             },
           ]
           : []),
-        ...(target2Level != null ? [{ value: target2Level, label: 'T2', color: '#059669' }] : []),
+        ...(target2Level != null ? [{ value: target2Level, label: manualT2 != null ? 'T2 (manual)' : 'T2', color: '#059669' }] : []),
         ...(stopLevel != null && stopLevel > 0
-          ? [{ value: stopLevel, label: 'Reference stop', color: '#dc2626' }]
+          ? [{ value: stopLevel, label: manualStop != null ? 'Stop (manual)' : 'Reference stop', color: '#dc2626' }]
           : []),
       );
     }
@@ -339,6 +349,9 @@ export function MarketChart({
     target1Level,
     target2Level,
     stopLevel,
+    manualT1,
+    manualT2,
+    manualStop,
     short,
     symbol,
     identity,
@@ -376,7 +389,7 @@ export function MarketChart({
         </div>
 
         <div className="chart-header-actions">
-          <span className="chart-cadence-pill">5m</span>
+          <span className="chart-cadence-pill">1m</span>
           <button
             type="button"
             className="timeframe-fit-btn"
@@ -409,11 +422,11 @@ export function MarketChart({
         <div className="quote-stats-strip">
           <div className="quote-hl-box">
             <span className="hl-label">HIGH</span>
-            <strong className="hl-val">{dayHigh != null ? `₹${price(dayHigh)}` : '—'}</strong>
+            <strong className="hl-val">{chartHigh != null ? `₹${price(chartHigh)}` : '—'}</strong>
           </div>
           <div className="quote-hl-box">
             <span className="hl-label">LOW</span>
-            <strong className="hl-val">{dayLow != null ? `₹${price(dayLow)}` : '—'}</strong>
+            <strong className="hl-val">{chartLow != null ? `₹${price(chartLow)}` : '—'}</strong>
           </div>
           {payload?.quote?.previousClose != null && (
             <div className="quote-hl-box">
@@ -468,7 +481,7 @@ export function MarketChart({
           <span>
             {loading || payload?.historyLoading
               ? 'Loading candles…'
-              : error || payload?.warning || 'mStock OHLC · 5-minute candles'}
+              : error || payload?.warning || 'mStock OHLC · 1-minute candles'}
           </span>
           {payload?.contract && (
             <span className="contract-tag">

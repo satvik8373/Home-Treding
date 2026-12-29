@@ -72,7 +72,7 @@ test('hero removes inline logs while bottom HomeLogsPanel shows all engine activ
       { id: 'tr1', at: now - 3000, side: 'PE' as const, symbol: 'NIFTY-PE', transaction: 'SELL' as const, quantity: 65, price: 120, reason: 'TARGET_1' as const, orderId: 'ORD-0', mode: 'live' as const, pnl: 1300 },
     ],
     decisionAudit: [
-      { side: 'CE' as const, candle: { start: now - 300_000, end: now, open: 100, high: 104, low: 98, close: 102 }, evaluatedAt: now - 500, signal: 'BREAKOUT' as const, explanation: 'Completed close reached breakout level.' },
+      { side: 'CE' as const, candle: { start: now - 60_000, end: now, open: 100, high: 104, low: 98, close: 102 }, evaluatedAt: now - 500, signal: 'BREAKOUT' as const, explanation: 'Completed close reached breakout level.' },
     ],
   }
   const heroHtml = renderHero({ session: s })

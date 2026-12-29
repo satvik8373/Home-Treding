@@ -1,3 +1,3 @@
 // Single source of truth for engine release version reported by /api/health.
 // Deploy AWS and Oracle together so both servers report the exact same version.
-export const ENGINE_VERSION = '2026.12.28-totp-sync-v1'
+export const ENGINE_VERSION = '2026.12.29-classic-1m-v1'

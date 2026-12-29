@@ -3,7 +3,7 @@ import type {
   BacktestOptions,
 } from "../../shared/backtest.ts";
 import type { Candle, Contract, Side } from "../../shared/model.ts";
-import { FIVE_MINUTES, isTradingDay, istDate, istTime } from "../time.ts";
+import { ONE_MINUTE, isTradingDay, istDate, istTime } from "../time.ts";
 import { MAX_HISTORY_DAYS } from '../../shared/history.ts';
 import { validateSettings } from '../../shared/settings.ts';
 
@@ -122,8 +122,8 @@ export function dataset(
       lotSize: c.lotSize,
     };
     const bars = rawCandles[side];
-    if (!Array.isArray(bars) || bars.length < 1 || bars.length > 75)
-      throw new Error(`${side} must include 1–75 five-minute candles.`);
+    if (!Array.isArray(bars) || bars.length < 1 || bars.length > 375)
+      throw new Error(`${side} must include 1–375 one-minute candles.`);
     const normalized: Candle[] = bars
       .map((raw) => {
         const value = object(raw);
@@ -139,10 +139,10 @@ export function dataset(
           ![bar.start, bar.end, bar.open, bar.high, bar.low, bar.close].every(
             (v) => typeof v === "number" && Number.isFinite(v),
           ) ||
-          !([bar.open, bar.high, bar.low, bar.close].every(price => price > 0) && bar.high >= Math.max(bar.open, bar.close, bar.low) && bar.low <= Math.min(bar.open, bar.close) && bar.end - bar.start === FIVE_MINUTES) ||
+          !([bar.open, bar.high, bar.low, bar.close].every(price => price > 0) && bar.high >= Math.max(bar.open, bar.close, bar.low) && bar.low <= Math.min(bar.open, bar.close) && bar.end - bar.start === ONE_MINUTE) ||
           bar.start < istTime(date, "09:15") ||
           bar.end > istTime(date, "15:30") ||
-          (bar.start - istTime(date, "09:15")) % FIVE_MINUTES !== 0 ||
+          (bar.start - istTime(date, "09:15")) % ONE_MINUTE !== 0 ||
           bar.end > now
         )
           throw new Error(
@@ -151,12 +151,12 @@ export function dataset(
         return bar;
       })
       .sort((a, b) => a.start - b.start);
-    if (normalized[0].start !== istTime(date, "09:15"))
-      throw new Error(`${side} is missing the 09:15–09:20 reference candle.`);
+    if (normalized[0].start !== istTime(date, "09:15") || normalized.length < 5 || normalized[4].end !== istTime(date, "09:20"))
+      throw new Error(`${side} is missing the 09:15–09:20 reference candles.`);
     for (let i = 1; i < normalized.length; i++)
       if (normalized[i].start !== normalized[i - 1].end)
         throw new Error(
-          `${side} has a duplicate or missing five-minute candle. An uninterrupted session is required.`,
+          `${side} has a duplicate or missing one-minute candle. An uninterrupted session is required.`,
         );
     candles[side] = normalized;
   }

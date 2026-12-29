@@ -108,12 +108,12 @@ test('successful historical response with null candles falls back to current int
   broker.credentials = { apiKey: 'test', accessToken: 'test', account: 'test', name: 'Test', expiresAt: Date.now() + 60_000 }
   const bars = await broker.history('26000', 'NSE', DAY, istTime(DAY, '09:21'))
   assert.equal(bars.length, 1)
-  assert.match(paths[1], /\/intraday\/1\/26000\/5minute$/)
+  assert.match(paths[1], /\/intraday\/1\/26000\/minute$/)
 })
 for (const convention of ['open', 'close'] as const) test(`${convention}-labeled candles select the opening bar and exclude incomplete bars`, () => {
-  const labels = convention === 'open' ? ['09:15', '09:20'] : ['09:20', '09:25']
+  const labels = convention === 'open' ? ['09:15', '09:16'] : ['09:16', '09:17']
   const raw = labels.map((label, i) => [`${DAY}T${label}:00+05`, 100, 110, 90, 100 + i, 10]).reverse()
-  const candles = normalizeCandles(raw, DAY, istTime(DAY, '09:23'))
+  const candles = normalizeCandles(raw, DAY, istTime(DAY, '09:16') + 30_000)
   assert.equal(candles.length, 1)
   assert.equal(candles[0].start, istTime(DAY, '09:15'))
   assert.equal(candles[0].close, 100)
@@ -123,10 +123,10 @@ test('truncated recent history cannot masquerade as the opening reference', () =
   assert.deepEqual(normalizeCandles([[`2026-10-25T09:15:00+05`, 100, 110, 90, 100]], DAY, istTime(DAY, '12:00')), [])
 })
 
-test('a broker closing auction row at 15:30 does not create a 76th five-minute session candle', () => {
-  const raw = Array.from({ length: 76 }, (_, i) => [istTime(DAY, '09:15') + i * 300_000, 100, 110, 90, 100])
+test('a broker closing auction row at 15:30 does not create a 376th one-minute session candle', () => {
+  const raw = Array.from({ length: 376 }, (_, i) => [istTime(DAY, '09:15') + i * 60_000, 100, 110, 90, 100])
   const candles = normalizeCandles(raw, DAY, istTime(DAY, '16:00'))
-  assert.equal(candles.length, 75)
+  assert.equal(candles.length, 375)
   assert.equal(candles.at(-1)!.end, istTime(DAY, '15:30'))
 })
 test('contracts use 09:20 spot, nearest unexpired pair and official lot size', () => {
