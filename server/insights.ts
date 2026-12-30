@@ -4,7 +4,7 @@ import type { TradingSession } from '../shared/model.ts'
 import type { InsightsReport, MarketRegime, MemoryDayEntry, StrategyMemory, SuggestionItem } from '../shared/insights.ts'
 import { cycles, summarize } from '../shared/analytics.ts'
 import { directionOf } from '../shared/strategy.ts'
-import type { BacktestRepository } from './backtest/service.ts'
+import type { KeyValueRepository } from './repository.ts'
 import type { SessionHistory } from './sessionHistory.ts'
 
 const round2 = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100
@@ -48,7 +48,7 @@ export class StrategyInsights {
   readonly memoryPath: string
   constructor(
     private dataDir: string | null,
-    private repository: BacktestRepository & { history?: SessionHistory },
+    private repository: KeyValueRepository & { history?: SessionHistory },
     private currentSession: () => TradingSession | null,
     private now = Date.now,
   ) {
@@ -181,7 +181,7 @@ export class StrategyInsights {
     const profitFactor = lossSum > 0 ? round2(winSum / lossSum) : null
 
     const todayEntry = current ? freshMemory.days.find(d => d.date === current.date) : freshMemory.days.at(-1)
-    const regimeInfo = todayEntry ? classifyRegime(todayEntry) : { regime: 'awaiting_data' as MarketRegime, detail: 'No market data recorded yet. Start a Paper session or save a backtest to populate memory.' }
+    const regimeInfo = todayEntry ? classifyRegime(todayEntry) : { regime: 'awaiting_data' as MarketRegime, detail: 'No market data recorded yet. Start a Paper session to populate memory.' }
 
     const dailySuggestions: SuggestionItem[] = []
     if (regimeInfo.regime === 'awaiting_data') {
@@ -198,7 +198,7 @@ export class StrategyInsights {
         severity: 'warn',
         category: 'stoploss',
         title: 'Elevated intraday volatility detected',
-        detail: 'Frequent stops and candle-close exits observed. Compare wider reference stop-loss or entry cap in Paper/Backtest.',
+        detail: 'Frequent stops and candle-close exits observed. Compare wider reference stop-loss or entry cap in Paper mode.',
         evidence: regimeInfo.detail,
       })
     } else {
@@ -229,7 +229,7 @@ export class StrategyInsights {
         severity: 'info',
         category: 'workflow',
         title: 'Insufficient trade history for parameter tuning',
-        detail: 'No completed trades saved yet. Run Paper sessions or a Backtest first — suggestions are generated strictly from verified history.',
+        detail: 'No completed trades saved yet. Run Paper sessions first — suggestions are generated strictly from verified history.',
       })
     } else {
       if (stopLossExits >= 2 && stopLossExits > target1Exits + target2Exits) {
@@ -238,7 +238,7 @@ export class StrategyInsights {
           severity: 'action',
           category: 'stoploss',
           title: 'Stop-loss exits outnumber target hits',
-          detail: `${stopLossExits} SL exits vs ${target1Exits + target2Exits} target exits across ${closed.length} closed trades. Backtest widening the reference stop before taking Live risk.`,
+          detail: `${stopLossExits} SL exits vs ${target1Exits + target2Exits} target exits across ${closed.length} closed trades. Test widening the reference stop in Paper mode before taking Live risk.`,
           evidence: `SL: ${stopLossExits}, T1: ${target1Exits}, T2: ${target2Exits}`,
         })
       }
@@ -248,7 +248,7 @@ export class StrategyInsights {
           severity: 'info',
           category: 'protection',
           title: 'Frequent candle-close exits observed',
-          detail: `${lowerCloseExits} one-minute candle-close exits recorded. Review exit percent or max entries per leg in Backtest.`,
+          detail: `${lowerCloseExits} one-minute candle-close exits recorded. Review exit percent or max entries per leg in Paper mode.`,
           evidence: `Candle exits: ${lowerCloseExits}`,
         })
       }
@@ -258,7 +258,7 @@ export class StrategyInsights {
           severity: 'action',
           category: 'target',
           title: 'Target 1 hit without reaching Target 2',
-          detail: `T1 triggered ${target1Exits} time(s) with 0 T2 completions. Compare Target 2 points in Backtest.`,
+          detail: `T1 triggered ${target1Exits} time(s) with 0 T2 completions. Compare Target 2 points in Paper mode.`,
           evidence: `T1: ${target1Exits}, T2: ${target2Exits}`,
         })
       }

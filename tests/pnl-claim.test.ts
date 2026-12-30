@@ -8,8 +8,6 @@ import { StrategyTopBar } from '../src/components/StrategyTopBar.tsx'
 import { RulesDialog } from '../src/components/RulesDialog.tsx'
 import { PortfolioHeroCard } from '../src/components/PortfolioHeroCard.tsx'
 import { applyFill } from '../server/strategy.ts'
-import { replay } from '../server/backtest/replay.ts'
-import { dataset } from '../server/backtest/validation.ts'
 import { istTime } from '../server/time.ts'
 import { DAY, bar, contract, fixture } from './helpers.ts'
 
@@ -175,71 +173,4 @@ test('Paper Loss Claim combines realized and open P&L to stop early before refer
   assert.equal(session.legs.CE!.position, null)
   assert.equal(session.trades.at(-1)!.reason, 'LOSS_CLAIM')
   await assert.rejects(() => f.controller.start('paper'), /Loss Claim already closed/)
-})
-
-test('backtest replay closes immediately on Profit Claim or Loss Claim and ignores further bars', () => {
-  const c = (time: string, open: number, high: number, low: number, close: number) => ({
-    start: istTime(DAY, time),
-    end: istTime(DAY, time) + 60_000,
-    open,
-    high,
-    low,
-    close,
-  })
-  const makeBars = (overrides: Record<string, [number, number, number, number]>) => {
-    const start0 = istTime(DAY, '09:15')
-    const cutoffStart = istTime(DAY, '15:10')
-    const ceBars = []
-    const peBars = []
-    for (let start = start0; start <= cutoffStart; start += 60_000) {
-      const hhmm = new Date(start + 330 * 60_000).toISOString().slice(11, 16)
-      const [o, h, l, cl] = overrides[hhmm] ?? (hhmm < '09:20' ? [100, 100, 100, 100] : [99, 100, 98, 99])
-      ceBars.push(c(hhmm, o, h, l, cl))
-      peBars.push(c(hhmm, 95, 96, 94, 95))
-    }
-    return dataset({
-      version: 1,
-      date: DAY,
-      spotReferenceClose: 25000,
-      contracts: { CE: contract('CE'), PE: contract('PE') },
-      candles: { CE: ceBars, PE: peBars },
-    }, istTime(DAY, '16:00'), 'import')
-  }
-
-  // Profit Claim +₹2600 (entry 260 qty @100 -> ₹110 triggers before Target 1 ₹120; later 09:23 breakout ignored)
-  const profitData = makeBars({
-    '09:20': [100, 102, 100, 101], // breakout signal
-    '09:21': [100, 114, 100, 101], // enter @100, intrabar reaches ₹110 (+₹2600)
-    '09:22': [100, 100, 99, 99],   // reset below breakout
-    '09:23': [101, 105, 100, 102], // would re-enter if session had not stopped!
-  })
-  const profitResult = replay(profitData, {
-    slippagePoints: 0,
-    feePerOrder: 0,
-    strategySettings: validateSettings({ ...DEFAULT_SETTINGS, enabledSides: ['CE'], pnlGuardEnabled: true, profitClaimInr: 2600, lossClaimInr: 0 }),
-  })
-  assert.deepEqual(profitResult.fills.map(f => [f.reason, f.price]), [['BREAKOUT', 100], ['PROFIT_CLAIM', 110]])
-  assert.equal(profitResult.grossPnl, 2600)
-
-  // Loss Claim -₹1560 (entry 260 qty @100 -> ₹94 triggers before STOP_LOSS ₹75; later bars ignored)
-  const lossData = makeBars({
-    '09:20': [100, 102, 100, 101],
-    '09:21': [100, 101, 92, 99],   // intrabar touches ₹94 (-₹1560) before stop 75
-    '09:23': [101, 105, 100, 102],
-  })
-  const lossResult = replay(lossData, {
-    slippagePoints: 0,
-    feePerOrder: 0,
-    strategySettings: validateSettings({ ...DEFAULT_SETTINGS, enabledSides: ['CE'], pnlGuardEnabled: true, profitClaimInr: 0, lossClaimInr: 1560 }),
-  })
-  assert.deepEqual(lossResult.fills.map(f => [f.reason, f.price]), [['BREAKOUT', 100], ['LOSS_CLAIM', 94]])
-  assert.equal(lossResult.grossPnl, -1560)
-
-  // Same profit dataset with toggle OFF continues normally (ignores +₹2600, exits via reset/session end)
-  const offResult = replay(profitData, {
-    slippagePoints: 0,
-    feePerOrder: 0,
-    strategySettings: validateSettings({ ...DEFAULT_SETTINGS, enabledSides: ['CE'], pnlGuardEnabled: false, profitClaimInr: 2600, lossClaimInr: 1560 }),
-  })
-  assert.equal(offResult.fills.some(f => f.reason === 'PROFIT_CLAIM' || f.reason === 'LOSS_CLAIM'), false)
 })

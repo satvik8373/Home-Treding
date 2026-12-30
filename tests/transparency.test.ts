@@ -7,9 +7,7 @@ import { applyFill, candleSignal, levels, orderQuantity, targetSignal } from '..
 import { Controller } from '../server/controller.ts'
 import { AccountAudit } from '../server/audit.ts'
 import { createApp } from '../server/http.ts'
-import { MemoryRepository, Backtests } from '../server/backtest/service.ts'
-import { replay } from '../server/backtest/replay.ts'
-import { dataset } from '../server/backtest/validation.ts'
+import { MemoryRepository } from '../server/repository.ts'
 import { istTime } from '../server/time.ts'
 import { DAY, bar, fixture, openingBars } from './helpers.ts'
 import type { OrderIntent } from '../shared/model.ts'
@@ -166,25 +164,6 @@ test('Both mode marks long and short legs using each position direction', async 
   assert.equal(sessionMoney(session, marks, f.now())?.openPnl, -50)
 })
 
-function sample() {
-  const start = istTime(DAY, '09:15')
-  const ce = Array.from({ length: 375 }, (_, i) => ({ start: start + i * 60_000, end: start + (i + 1) * 60_000, open: 100, high: i === 6 ? 115 : 105, low: 95, close: i < 5 ? 100 : 101 }))
-  return { ce, pe: ce.map(bar => ({ ...bar, open: 100, high: 100, low: 100, close: 100 })) }
-}
-
-test('backtest uses the same custom quantity, target split, enabled legs, entry cap and cutoff', async () => {
-  const f = await fixture(), bars = sample(), settings = validateSettings({ ...DEFAULT_SETTINGS, entryLots: 2, target1Lots: 0, target1Points: 5, target2Points: 10, enabledSides: ['CE'], maxEntriesPerLeg: 1, cutoff: '14:30' })
-  const input = dataset({ version: 1, date: DAY, spotReferenceClose: 25000, contracts: { CE: { token: '101', symbol: 'NIFTY-TEST-CE', side: 'CE', expiry: '2026-10-27', strike: 25000, lotSize: 65 }, PE: { token: '102', symbol: 'NIFTY-TEST-PE', side: 'PE', expiry: '2026-10-27', strike: 25000, lotSize: 65 } }, candles: { CE: bars.ce, PE: bars.pe } }, istTime(DAY, '16:00'), 'import')
-  const day = replay(input, { slippagePoints: 0, feePerOrder: 0, strategySettings: settings })
-  assert.deepEqual(day.fills.map(fill => [fill.reason, fill.quantity]), [['BREAKOUT', 130], ['TARGET_2', 130]])
-  assert.equal(day.grossPnl, 1300); assert.equal(day.asOf, istTime(DAY, '14:30'))
-  const repo = new MemoryRepository(); repo.put('strategy:settings', settings)
-  const service = new Backtests(f.broker, () => ({ connected: false, account: null, session: null }), repo, () => istTime('2026-10-27', '10:00'))
-  service.import(input); const job = service.start({ startDate: DAY, endDate: DAY, options: { slippagePoints: 0, feePerOrder: 0 } })
-  await new Promise(resolve => setImmediate(resolve))
-  assert.deepEqual(service.job(job.id).result!.options.strategySettings, settings)
-})
-
 test('audit exports retain local paper cash math when broker reads fail and never expose CSRF or credentials', async () => {
   const f = await fixture(); await f.start('paper')
   const audit = new AccountAudit({ read: async () => { throw new Error('private-token') } }, () => f.controller.snapshot('private-csrf'))
@@ -194,7 +173,7 @@ test('audit exports retain local paper cash math when broker reads fail and neve
   for (const privateValue of ['private-token', 'private-csrf', 'test-key', 'test-token']) assert.equal(json.includes(privateValue), false)
 })
 
-test('settings HTTP requires CSRF, preserves the running rule snapshot, shares backtest settings and exports read-only audits', async t => {
+test('settings HTTP requires CSRF, preserves the running rule snapshot and exports read-only audits', async t => {
   const f = await fixture(); await f.start('paper')
   const repo = new MemoryRepository(), server = createApp(f.controller, process.cwd(), 4310, repo).listen(0, '127.0.0.1')
   await new Promise<void>(resolve => server.on('listening', resolve))

@@ -58,17 +58,17 @@ test('gateway forwards only engine authentication and CSRF, preserving routes, q
   const calls: { url: string; options?: RequestInit }[] = []
   const root = await serve(t, createGateway(() => env, async (url, options) => { calls.push({ url: String(url), options }); return new Response('{"ok":true}', { headers: { 'content-type': 'application/json' } }) }))
   const cookie = await login(root)
-  const response = await fetch(`${root}/api/gateway?route=backtest/run&symbol=CE`, { method: 'POST', headers: { cookie, 'content-type': 'application/json', 'x-009-csrf': 'csrf-test', authorization: 'never-forward' }, body: '{"startDate":"2026-11-03"}' })
+  const response = await fetch(`${root}/api/gateway?route=strategy/settings&symbol=CE`, { method: 'POST', headers: { cookie, 'content-type': 'application/json', 'x-009-csrf': 'csrf-test', authorization: 'never-forward' }, body: '{"entryLots":4}' })
   assert.equal(response.status, 200)
   const forwarded = calls.find(c => !c.url.endsWith('/api/health'))!
   assert.ok(forwarded)
-  assert.equal(forwarded.url, 'https://engine.example.test/api/backtest/run?symbol=CE')
+  assert.equal(forwarded.url, 'https://engine.example.test/api/strategy/settings?symbol=CE')
   const headers = new Headers(forwarded.options?.headers)
   assert.equal(headers.get('x-009-gateway-secret'), env.N009_GATEWAY_SECRET)
   assert.equal(headers.get('x-009-csrf'), 'csrf-test')
   assert.equal(headers.get('authorization'), null)
   assert.equal(headers.get('cookie'), null)
-  assert.equal(forwarded.options?.body, '{"startDate":"2026-11-03"}')
+  assert.equal(forwarded.options?.body, '{"entryLots":4}')
   assert.equal((await fetch(`${root}/api/gateway?route=../state`, { headers: { cookie } })).status, 400)
 })
 
@@ -87,7 +87,7 @@ test('remote engine requires the gateway secret even with a spoofed localhost ho
   const response = await fetch(`${root}/api/state`, { headers })
   assert.equal(response.status, 200)
   assert.equal((await response.text()).includes(env.N009_GATEWAY_SECRET), false)
-  assert.equal((await fetch(`${root}/api/backtest/run`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: '{}' })).status, 403)
+  assert.equal((await fetch(`${root}/api/strategy/settings`, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: '{}' })).status, 403)
   assert.equal(f.broker.submitted.length, 0)
 })
 

@@ -3,7 +3,7 @@ import { targetPrice, targetDeadline, targetEnabled } from '../shared/targets.ts
 import type { Candle, Fill, Leg, OrderIntent, Reason, TradingSession } from '../shared/model.ts'
 import { RULES } from '../shared/model.ts'
 import { ONE_MINUTE, istDate, istTime } from './time.ts'
-import { DEFAULT_SETTINGS, settingsFor } from '../shared/settings.ts'
+import { DEFAULT_SETTINGS, effectiveCutoff, settingsFor } from '../shared/settings.ts'
 import type { StrategySettings } from '../shared/settings.ts'
 
 export const money = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100
@@ -42,7 +42,7 @@ export function observeReentry(leg: Leg, candle: Candle, now: number, settings: 
 
 export function candleSignal(leg: Leg, candle: Candle, now: number, day: string, settings: StrategySettings = DEFAULT_SETTINGS): 'BREAKOUT' | 'LOWER_CLOSE' | 'UPPER_CLOSE' | null {
   if (!validCandle(candle) || candle.end <= leg.lastCandleEnd || candle.end > now
-    || candle.start < istTime(day, RULES.referenceEnd) || candle.end >= istTime(day, settings.cutoff)) return null
+    || candle.start < istTime(day, RULES.referenceEnd) || candle.end >= istTime(day, effectiveCutoff(settings))) return null
   const dir = directionOf(settings)
   if (leg.position) {
     const posDir = leg.position.direction ?? (dir === 'sell' ? 'sell' : 'buy')

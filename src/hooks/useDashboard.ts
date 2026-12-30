@@ -21,7 +21,7 @@ export function useDashboard() {
       return () => clearInterval(tick);
     }
     let alive = true,
-      inFlight = false,
+      inFlightPromise: Promise<void> | null = null,
       lastAccepted = 0,
       latestServerTime = 0;
     const accept = (value: AppState) => {
@@ -34,24 +34,28 @@ export function useDashboard() {
       setData(value);
       setOnline(true);
     };
-    async function refresh() {
-      if (inFlight) return;
-      inFlight = true;
-      try {
-        const response = await fetch("/api/state", {
-          cache: "no-store",
-          signal: AbortSignal.timeout(8000),
-        });
-        if (response.status === 401 && alive) window.dispatchEvent(new Event('n009:session-expired'));
-        if (!response.ok) throw new Error();
-        accept(await response.json());
-      } catch {
-        if (alive && Date.now() - lastAccepted > 12_000) setOnline(false);
-      } finally {
-        inFlight = false;
+    async function refresh(force = false) {
+      if (inFlightPromise) {
+        if (!force) return;
+        await inFlightPromise;
       }
+      const task = (async () => {
+        try {
+          const response = await fetch("/api/state", {
+            cache: "no-store",
+            signal: AbortSignal.timeout(8000),
+          });
+          if (response.status === 401 && alive) window.dispatchEvent(new Event('n009:session-expired'));
+          if (!response.ok) throw new Error();
+          accept(await response.json());
+        } catch {
+          if (alive && Date.now() - lastAccepted > 12_000) setOnline(false);
+        }
+      })();
+      inFlightPromise = task;
+      try { await task; } finally { if (inFlightPromise === task) inFlightPromise = null; }
     }
-    refreshState.current = refresh;
+    refreshState.current = () => refresh(true);
     void refresh();
     const events = new EventSource("/api/events");
     events.onmessage = (event) => {

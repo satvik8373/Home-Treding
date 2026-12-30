@@ -176,8 +176,8 @@ test('two workspaces isolate settings, CSRF, encrypted broker files, archives, a
   const next = { ...settings, entryLots: settings.entryLots + 1 }
   assert.equal((await fetch(root + '/api/strategy/settings', { method: 'POST', headers: { ...headers, 'x-009-csrf': stateA.csrf }, body: JSON.stringify(next) })).status, 200)
   assert.deepEqual((await read(b, '/api/strategy/settings')).saved, settings)
-  created[1].store.put('backtest:archive:private', { source: 'alice-private' })
-  assert.equal(created[2].store.get('backtest:archive:private'), null)
+  created[1].store.put('strategy:private', { source: 'alice-private' })
+  assert.equal(created[2].store.get('strategy:private'), null)
   created[1].controller.authorizeBroker!('same-broker')
   assert.throws(() => created[2].controller.authorizeBroker!('same-broker'), /another workspace/)
   const keyA = await readFile(join(directory, 'tenants', a, 'session.key')), keyB = await readFile(join(directory, 'tenants', b, 'session.key'))

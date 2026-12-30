@@ -4,7 +4,7 @@ import { createServer, request as httpRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { ExecutionNetwork, observeExecutionIPv4, publicIPv4 } from '../server/setup.ts'
 import { createProxyFetcher, formatEgressLabel, validateEgressRoute } from '../server/proxy.ts'
-import { MemoryRepository } from '../server/backtest/service.ts'
+import { MemoryRepository } from '../server/repository.ts'
 import { createApp } from '../server/http.ts'
 import { fixture } from './helpers.ts'
 

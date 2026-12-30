@@ -4,6 +4,7 @@ import type { AppState, Mark, Mode, TradingSession } from '../shared/model.ts'
 import { INDEX_TOKEN, type TradingBroker, type MStock } from './broker.ts'
 import type { MarketFeed } from './feed.ts'
 import type { Store } from './store.ts'
+import type { StrategySettings } from '../shared/settings.ts'
 import { Controller, hasExposure } from './controller.ts'
 
 export const DIRECTIONS: StrategyDirection[] = ['buy', 'sell', 'both']
@@ -282,9 +283,30 @@ export class MultiEngine {
     return this.slots[dir].manualAction(input)
   }
 
+  syncSettingsFromStore(): void {
+    for (const dir of DIRECTIONS) this.slots[dir].reloadStrategySettings()
+  }
+
+  strategySettings(direction: StrategyDirection = 'buy'): StrategySettings {
+    this.syncSettingsFromStore()
+    return this.slots[direction].strategySettings(direction)
+  }
+
+  saveStrategySettings(input: unknown): StrategySettings {
+    const rawDir = input && typeof input === 'object' ? (input as Record<string, unknown>).direction : undefined
+    const dir = parseDirection(rawDir) ?? 'buy'
+    const saved = this.slots[dir].saveStrategySettings(input)
+    this.syncSettingsFromStore()
+    this._onChange()
+    return saved
+  }
+
   async updateCurrentProtection(input: Parameters<Controller['updateCurrentProtection']>[0] & { strategy?: unknown }, direction?: StrategyDirection) {
     const dir = parseDirection(direction ?? input.strategy) ?? this.primaryDir
-    return this.slots[dir].updateCurrentProtection(input)
+    const saved = await this.slots[dir].updateCurrentProtection(input)
+    this.syncSettingsFromStore()
+    this._onChange()
+    return saved
   }
 
   async checkpointForRestart(): Promise<void> {

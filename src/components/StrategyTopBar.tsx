@@ -111,7 +111,7 @@ export function StrategyTopBar({
           <strong>Targets</strong> {settings.target1Lots ? targetLabel(settings, 1) : 'T1 Skip'} / {targetLabel(settings, 2)}
         </span>
         <span className="focus-chip" title="Fixed daily exit time">
-          <strong>Exit</strong> {settings.cutoff}
+          <strong>Exit</strong> {settings.squareOffEnabled === false ? 'Off' : settings.cutoff}
         </span>
         {claimLabel && (
           <span className="focus-chip" title="Session P&L Claim protection">

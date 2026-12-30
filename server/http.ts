@@ -1,6 +1,6 @@
 import { directionOf } from '../shared/strategy.ts'
 import express from "express";
-import { tradesReport, ordersReport, backtestTradesReport, backtestDaysReport } from "./reports.ts";
+import { tradesReport, ordersReport } from "./reports.ts";
 import type { ErrorRequestHandler } from "express";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -8,10 +8,8 @@ import { join, basename } from "node:path";
 import type { Controller } from "./controller.ts";
 import { MarketCharts } from "./charts.ts";
 import type { MStock } from "./broker.ts";
-import { Backtests, MemoryRepository } from "./backtest/service.ts";
-import { HistoricalData, CONTRACT_SCHEMA } from './backtest/historical.ts';
-import type { BacktestRepository } from "./backtest/service.ts";
-import { DATASET_SCHEMA } from "./backtest/schema.ts";
+import { MemoryRepository } from "./repository.ts";
+import type { KeyValueRepository } from "./repository.ts";
 import { AccountDiagnostics } from "./diagnostics.ts";
 import { AccountAudit } from './audit.ts';
 import { DEFAULT_SETTINGS } from '../shared/settings.ts';
@@ -40,7 +38,7 @@ export function createApp(
   controller: Controller,
   root: string,
   port = 4310,
-  backtestRepository?: BacktestRepository,
+  dataRepository?: KeyValueRepository,
   gatewaySecret = process.env.N009_GATEWAY_SECRET ?? '',
   networkObserver?: () => Promise<string>,
   appNetwork?: AppNetworkOptions,
@@ -48,7 +46,7 @@ export function createApp(
   const app = express(),
     csrf = randomBytes(32).toString("hex");
   const subscribers = new Set<express.Response>();
-  const repository = backtestRepository ?? new MemoryRepository();
+  const repository: KeyValueRepository = dataRepository ?? new MemoryRepository();
   const baseObserve = networkObserver ?? observeExecutionIPv4;
   const observeForRoute = (routeUrl: string | null) =>
     routeUrl ? () => observeExecutionIPv4(createProxyFetcher(routeUrl)) : baseObserve;
@@ -76,7 +74,6 @@ export function createApp(
       setup.setObserve(observeForRoute(routeUrl), ipv4);
     },
   });
-  const historical = new HistoricalData(controller.broker as MStock, () => ({ connected: controller.connected(), account: controller.broker.credentials?.account ?? null, session: controller.session }), repository);
   const accountDiagnostics = new AccountDiagnostics(controller.broker as MStock, controller.feed, Date.now, () => controller.session, () => controller.strategySettings());
   const audit = new AccountAudit(accountDiagnostics, () => controller.snapshot());
   const historyDirectory = 'directory' in repository && typeof repository.directory === 'string' ? repository.directory : null;
@@ -90,17 +87,6 @@ export function createApp(
     account: controller.broker.credentials?.account ?? null,
     session: controller.session,
   }));
-  const backtests = new Backtests(
-    controller.broker as MStock,
-    () => ({
-      connected: controller.connected(),
-      account: controller.broker.credentials?.account ?? null,
-      session: controller.session,
-    }),
-    repository,
-    Date.now,
-    historical,
-  );
   const allowed = new Set([
     `127.0.0.1:${port}`,
     `localhost:${port}`,
@@ -158,15 +144,7 @@ export function createApp(
     }
     next();
   });
-  const smallJson = express.json({ limit: "8kb" }),
-    importJson = express.json({ limit: "2mb" });
-  app.use((req, res, next) =>
-    (['/api/backtest/import', '/api/history/contracts'].includes(req.path) ? importJson : smallJson)(
-      req,
-      res,
-      next,
-    ),
-  );
+  app.use(express.json({ limit: "8kb" }));
   const multi = appNetwork?.multiEngine;
   const snapshot = () => (multi ? multi.snapshot(csrf) : controller.snapshot(csrf));
   app.get("/api/state", (_req, res) => res.json(snapshot()));
@@ -213,8 +191,33 @@ export function createApp(
       res.status(400).json({ error: error instanceof Error ? error.message : 'Invalid proxy configuration.' });
     }
   });
-  app.get('/api/strategy/settings', (req, res) => res.json({ saved: controller.strategySettings(req.query.strategy === 'sell' ? 'sell' : req.query.strategy === 'both' ? 'both' : 'buy'), profiles: { buy: controller.strategySettings('buy'), sell: controller.strategySettings('sell'), both: controller.strategySettings('both') }, effective: controller.session?.settings ?? DEFAULT_SETTINGS, defaults: DEFAULT_SETTINGS }));
-  app.post('/api/strategy/settings', (req, res) => { const saved = controller.saveStrategySettings(req.body); const key = directionOf(saved) === 'sell' ? 'strategy:settings:sell' : directionOf(saved) === 'both' ? 'strategy:settings:both' : 'strategy:settings'; repository.put(key, saved); res.json({ saved, appliesTo: 'next trading day; today retains the same saved day-session' }); });
+  app.get('/api/strategy/settings', (req, res) => {
+    const dir = req.query.strategy === 'sell' ? 'sell' : req.query.strategy === 'both' ? 'both' : 'buy';
+    if (multi) multi.syncSettingsFromStore();
+    else controller.reloadStrategySettings();
+    const targetSession = multi ? multi.sessionFor(dir) : controller.session;
+    const profiles = {
+      buy: multi ? multi.strategySettings('buy') : controller.strategySettings('buy'),
+      sell: multi ? multi.strategySettings('sell') : controller.strategySettings('sell'),
+      both: multi ? multi.strategySettings('both') : controller.strategySettings('both'),
+    };
+    res.json({ saved: profiles[dir], profiles, effective: targetSession?.settings ?? profiles[dir], defaults: DEFAULT_SETTINGS });
+  });
+  app.post('/api/strategy/settings', async (req, res) => {
+    const saved = multi ? multi.saveStrategySettings(req.body) : controller.saveStrategySettings(req.body);
+    const dir = directionOf(saved);
+    if (!multi) {
+      const key = dir === 'sell' ? 'strategy:settings:sell' : dir === 'both' ? 'strategy:settings:both' : 'strategy:settings';
+      repository.put(key, saved);
+    }
+    await repository.persist?.();
+    const profiles = {
+      buy: multi ? multi.strategySettings('buy') : controller.strategySettings('buy'),
+      sell: multi ? multi.strategySettings('sell') : controller.strategySettings('sell'),
+      both: multi ? multi.strategySettings('both') : controller.strategySettings('both'),
+    };
+    res.json({ saved: profiles[dir], profiles, appliesTo: 'next trading day; today retains the same saved day-session' });
+  });
   app.get('/api/audit', async (_req, res) => res.json(await audit.read()));
   app.get('/api/analytics', (req, res) => res.json(analytics.read(req.query)));
   app.get('/api/analytics/session/:id', async (req, res) => res.json(await analytics.detail(String(req.params.id), req.query)));
@@ -230,12 +233,6 @@ export function createApp(
   app.get("/api/health", (_req, res) =>
     res.json({ ok: true, service: "nifty-009", serverId: process.env.N009_SERVER_ID === 'oracle' ? 'oracle' : 'aws', version: ENGINE_VERSION, disk: readDiskHealth(historyDirectory ?? root) }),
   );
-  app.get("/api/backtest/dates", (_req, res) =>
-    res.json({ dates: backtests.dates() }),
-  );
-  app.get('/api/backtest/latest', (_req, res) => res.json({ job: backtests.latest() }));
-  app.post('/api/history/fetch', (req, res) => res.status(202).json(historical.start(req.body)));
-  app.get('/api/history/latest', (_req, res) => res.json({ job: historical.latest() }));
   app.get('/api/history/orders-trades', (req, res) => {
     try {
       const mode = String(req.query.mode ?? 'paper') === 'live' ? 'live' : 'paper';
@@ -273,70 +270,6 @@ export function createApp(
     } catch (error) {
       res.status(400).json({ error: error instanceof Error ? error.message : 'Could not read historical orders and trades.' });
     }
-  });
-  app.get('/api/history/jobs/:id', (req, res) => res.json(historical.job(String(req.params.id))));
-  app.get('/api/history/jobs/:id/data', (req, res) => {
-    const bundle = historical.bundle(String(req.params.id));
-    res.set('Content-Disposition', `attachment; filename="009-history-${bundle.job.startDate ?? bundle.job.rows[0]?.date ?? 'saved'}-${bundle.job.endDate ?? bundle.job.rows.at(-1)?.date ?? 'data'}.json"`).json(bundle);
-  });
-  app.post('/api/history/contracts', (req, res) => res.json(historical.importContracts(req.body)));
-  app.get('/api/history/contracts/schema', (_req, res) => res.set('Content-Disposition', 'attachment; filename="009-historical-contracts.schema.json"').json(CONTRACT_SCHEMA));
-  app.get('/api/history/spot/:date', (req, res) => {
-    const saved = historical.spot(String(req.params.date));
-    if (!saved) return res.status(404).json({ error: 'No NIFTY spot history has been downloaded for this date.' });
-    res.set('Content-Disposition', `attachment; filename="009-nifty-${saved.date}.json"`).json(saved);
-  });
-  app.get("/api/backtest/schema", (_req, res) => {
-    res
-      .set(
-        "Content-Disposition",
-        'attachment; filename="009-candles.schema.json"',
-      )
-      .json(DATASET_SCHEMA);
-  });
-  app.post("/api/backtest/import", (req, res) =>
-    res.json(backtests.import(req.body)),
-  );
-  app.post("/api/backtest/run", (req, res) =>
-    res.status(202).json(backtests.start(req.body)),
-  );
-  app.get("/api/backtest/jobs/:id", (req, res) =>
-    res.json(backtests.job(String(req.params.id))),
-  );
-  app.get("/api/backtest/jobs/:id/data/:date", (req, res) => {
-    const saved = backtests.jobDataset(
-      String(req.params.id),
-      String(req.params.date),
-    );
-    if (!saved)
-      return res
-        .status(404)
-        .json({ error: "No tested dataset for this run and date." });
-    res
-      .set(
-        "Content-Disposition",
-        `attachment; filename="009-candles-${saved.date}.json"`,
-      )
-      .json(saved);
-  });
-  for (const kind of ['trades', 'daily'] as const) {
-    app.get(`/api/backtest/jobs/:id/${kind}.csv`, (req, res) => {
-      const job = backtests.job(String(req.params.id));
-      if (!job.result) return res.status(409).json({ error: 'Wait for the backtest to complete.' });
-      const report = kind === 'trades' ? backtestTradesReport(job.result, job.id) : backtestDaysReport(job.result);
-      res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${report.filename}"` }).send(report.body);
-    });
-  }
-  app.get("/api/backtest/archive/:date", (req, res) => {
-    const saved = backtests.archive(String(req.params.date));
-    if (!saved)
-      return res.status(404).json({ error: "No saved dataset for this date." });
-    res
-      .set(
-        "Content-Disposition",
-        `attachment; filename="009-candles-${saved.date}.json"`,
-      )
-      .json(saved);
   });
   app.get("/api/market/chart", async (req, res) => {
     const symbol = req.query.symbol ?? "NIFTY";
@@ -465,7 +398,10 @@ export function createApp(
     const raw = req.body?.strategy;
     const direction = raw === 'buy' || raw === 'sell' || raw === 'both' ? raw : undefined;
     const saved = multi ? await multi.updateCurrentProtection(req.body ?? {}, direction) : await controller.updateCurrentProtection(req.body ?? {});
-    res.json({ saved });
+    await repository.persist?.();
+    const dir = directionOf(saved);
+    const reloaded = multi ? multi.strategySettings(dir) : controller.strategySettings(dir);
+    res.json({ saved: reloaded });
   });
   app.get('/api/insights', (req, res) => {
     const mode = req.query.mode === 'paper' || req.query.mode === 'live' ? req.query.mode : undefined;

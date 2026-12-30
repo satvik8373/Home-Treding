@@ -5,8 +5,6 @@ import { SELL_DEFAULT_SETTINGS, DEFAULT_SETTINGS, settingsFor } from '../shared/
 import { targetPrice } from '../shared/targets.ts'
 import { signFor } from '../shared/strategy.ts'
 import { levels, candleSignal, observeReentry, targetSignal, stopLossSignal, applyFill } from '../server/strategy.ts'
-import { replay } from '../server/backtest/replay.ts'
-import { dataset } from '../server/backtest/validation.ts'
 import { Controller } from '../server/controller.ts'
 import { tradesReport } from '../server/reports.ts'
 import { sessionMoney } from '../shared/transparency.ts'
@@ -129,19 +127,7 @@ test('Buy and Sell preferences and same-day sessions remain independent; simulta
   assert.equal(settingsFor(f.controller.session).entryLots, 5)
 })
 
-test('mirrored OHLC backtests preserve quantities, fees and profit with opposite transaction/slippage directions', () => {
-  const values = [[100, 110, 90, 100], [100, 110, 99, 101], [100, 150, 95, 101], [101, 105, 98, 100]]
-  function run(settings: StrategySettings, mirror: boolean) {
-    const expanded = [values[0], values[0], values[0], values[0], values[0], ...values.slice(1)]
-    const bars = expanded.map(([open, high, low, close], i) => ({ start: istTime(DAY, '09:15') + i * 60_000, end: istTime(DAY, '09:16') + i * 60_000, open: mirror ? 200 - open : open, high: mirror ? 200 - low : high, low: mirror ? 200 - high : low, close: mirror ? 200 - close : close }))
-    const data = dataset({ version: 1, date: DAY, spotReferenceClose: 25000, contracts: { CE: contract('CE'), PE: contract('PE') }, candles: { CE: bars, PE: bars } }, istTime(DAY, '16:00'), 'import')
-    return replay(data, { slippagePoints: 0.05, feePerOrder: 2, strategySettings: { ...settings, enabledSides: ['CE'], maxEntriesPerLeg: 1 } })
-  }
-  const buy = run(DEFAULT_SETTINGS, false), short = run(sell, true)
-  assert.deepEqual(short.fills.map(f => f.transaction), ['SELL', 'BUY', 'BUY'])
-  assert.deepEqual(short.fills.map(f => f.quantity), buy.fills.map(f => f.quantity))
-  assert.equal(short.grossPnl, buy.grossPnl); assert.equal(short.fees, buy.fees)
-  assert.equal(short.fills[0].price, 99.95)
+test('Sell percent target and direction sign invert properly', () => {
   assert.equal(targetPrice({ ...sell, target1Rule: { kind: 'percent', value: 10 } }, 1, 200), 180)
   assert.equal(signFor(sell), -1)
 })

@@ -2,10 +2,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { parse } from 'csv-parse/sync'
 import type { AddressInfo } from 'node:net'
-import { tradesReport, ordersReport, csvRows, istFields, backtestDaysReport, backtestTradesReport } from '../server/reports.ts'
+import { tradesReport, ordersReport, csvRows, istFields } from '../server/reports.ts'
 import { createApp } from '../server/http.ts'
 import { DEFAULT_SETTINGS } from '../shared/settings.ts'
-import type { BacktestReport } from '../shared/backtest.ts'
 import { fixture } from './helpers.ts'
 const rows = (body: string): Record<string, string>[] => parse(body, { columns: true, bom: true })
 
@@ -62,14 +61,4 @@ test('pending intent appears only in order report and exports are read-only', as
     assert.match(response.headers.get('content-disposition')!, new RegExp(`009-buy-paper-${kind}-2026-10-26.csv`))
   }
   assert.equal(JSON.stringify(s), before); assert.equal(f.broker.submitted.length, 0); assert.equal(f.broker.cancellations.length, 0)
-})
-
-test('backtest CSV marks proxy timestamps and excluded dates have blank performance', () => {
-  const at = Date.parse('2026-11-05T04:00:00Z')
-  const report = { engine: 'test', startDate: '2026-11-05', endDate: '2026-11-06', options: { strategySettings: DEFAULT_SETTINGS, slippagePoints: 0.05, feePerOrder: 0 }, skipped: [{ date: '2026-11-06', reason: 'Missing original option candles' }], days: [{ date: '2026-11-05', source: 'import', status: 'partial', asOf: at, lotSize: 65, reference: { CE: { close: 100, upper: 100.09, lower: 99.91 } }, fills: [{ id: 'f', cycleId: 'c', at, side: 'CE', symbol: 'CE', transaction: 'BUY', quantity: 260, price: 100, reason: 'BREAKOUT', fee: 0, grossPnl: null, timing: 'intrabar-unknown' }], cycles: [{ id: 'c', entryAt: at, entryPrice: 100, remaining: 260 }] }] } as unknown as BacktestReport
-  const fill = rows(backtestTradesReport(report, 'job').body)[0]
-  assert.match(fill.timestamp_basis, /proxy/); assert.equal(fill.reference_stop_inr, '75')
-  const daily = rows(backtestDaysReport(report).body)
-  assert.equal(daily.length, 2); assert.equal(daily[1].status, 'EXCLUDED')
-  assert.equal(daily[1].gross_realized_pnl_inr, ''); assert.match(daily[1].reason, /Missing/)
 })

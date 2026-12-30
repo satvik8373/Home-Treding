@@ -5,12 +5,12 @@ import type { AnalyticsFilters, AnalyticsReport } from '../shared/analytics.ts'
 import { directionOf } from '../shared/strategy.ts'
 import { productFor, settingsFor } from '../shared/settings.ts'
 import { csvRows, istFields, ordersReport, tradesReport } from './reports.ts'
-import type { BacktestRepository } from './backtest/service.ts'
+import type { KeyValueRepository } from './repository.ts'
 import type { HistoryKind, SessionHistory } from './sessionHistory.ts'
 import { istDate } from './time.ts'
 import type { Snapshot } from './backup/firestore.ts'
 
-export type AnalyticsRepository = BacktestRepository & { history?: SessionHistory }
+export type AnalyticsRepository = KeyValueRepository & { history?: SessionHistory }
 const validDay = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value
 export function analyticsFilters(query: Record<string, unknown>, now = Date.now()): AnalyticsFilters {
   const today = istDate(now), from = String(query.from ?? new Date(Date.parse(today) - 29 * 86_400_000).toISOString().slice(0, 10)), to = String(query.to ?? today)

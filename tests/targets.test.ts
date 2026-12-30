@@ -6,12 +6,9 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { StrategySettingsPanel } from '../src/components/StrategySettingsPanel.tsx'
 import { targetPrice, targetDeadline } from '../shared/targets.ts'
 import { applyFill, targetSignal, priceExitSignal } from '../server/strategy.ts'
-import { replay } from '../server/backtest/replay.ts'
-import { dataset } from '../server/backtest/validation.ts'
 import { DAY, fixture, contract } from './helpers.ts'
 import { istTime } from '../server/time.ts'
 import type { StrategySettings } from '../shared/settings.ts'
-import type { TargetRule } from '../shared/targets.ts'
 
 test('target types validate and legacy settings keep point-based defaults', () => {
   assert.equal(productFor(DEFAULT_SETTINGS), 'MIS')
@@ -87,13 +84,7 @@ test('time exits use original entry, work at a loss, survive persistence and ret
   assert.equal(targetSignal(l, 180, clock, istTime(DAY, '10:30')), 'TARGET_1')
 })
 
-function replayWith(one: TargetRule, two: TargetRule, overrides: Partial<StrategySettings> = {}) {
-  const bars = Array.from({ length: 30 }, (_, i) => ({ start: istTime(DAY, '09:15') + i * 60_000, end: istTime(DAY, '09:16') + i * 60_000, open: i < 6 ? 100 : 105, high: 106, low: 100, close: i < 5 ? 100 : 105 }))
-  const data = dataset({ version: 1, date: DAY, spotReferenceClose: 25000, contracts: { CE: contract('CE'), PE: contract('PE') }, candles: { CE: bars, PE: bars } }, istTime(DAY, '16:00'), 'import')
-  return replay(data, { slippagePoints: 0, feePerOrder: 0, strategySettings: { ...DEFAULT_SETTINGS, enabledSides: ['CE'], maxEntriesPerLeg: 1, target1Rule: one, target2Rule: two, ...overrides } })
-}
-
-test('each target can be disabled independently in execution and backtests', async () => {
+test('each target can be disabled independently in execution', async () => {
   for (const [one, two, expected] of [[false, false, []], [false, true, ['TARGET_2']], [true, false, ['TARGET_1']], [true, true, ['TARGET_1', 'TARGET_2']]] as const) {
     const f = await fixture(); await f.start('paper')
     const s = f.controller.session!
@@ -106,9 +97,6 @@ test('each target can be disabled independently in execution and backtests', asy
     const html = renderToStaticMarkup(createElement(StrategySettingsPanel,{saved:s.settings,effective:s.settings,active:false,online:true,working:'',action:async()=>null}))
     assert.match(html,/Enable Target 1/); assert.match(html,/Enable Target 2/)
     assert.equal((html.match(/<fieldset disabled=""/g) ?? []).length,Number(!one)+Number(!two))
-    const replayed = replayWith({kind:'clock',time:'09:30'},{kind:'clock',time:'09:35'},{target1Enabled:one,target2Enabled:two})
-    assert.deepEqual(replayed.fills.filter(fill=>fill.reason.startsWith('TARGET')).map(fill=>fill.reason),[...expected])
-    if (!one && two) assert.equal(replayed.fills.find(fill=>fill.reason==='TARGET_2')!.quantity,260)
   }
 })
 
@@ -140,14 +128,6 @@ test('both targets enabled keep normal exits before square-off, with the origina
     assert.equal(s.legs.CE!.position,null)
     assert.equal(f.now(),istTime(DAY,'09:30'))
   }
-})
-test('backtest schedules elapsed/IST exits on next available candle open with a 2+2 lot split', () => {
-  const elapsed = replayWith({ kind: 'minutes', value: 7 }, { kind: 'minutes', value: 12 })
-  assert.deepEqual(elapsed.fills.map(f => [f.reason, f.quantity, f.at]), [['BREAKOUT', 260, istTime(DAY, '09:21')], ['TARGET_1', 130, istTime(DAY, '09:28')], ['TARGET_2', 130, istTime(DAY, '09:33')]])
-  assert.equal(elapsed.fills[1].timing, 'scheduled-open')
-  const clocked = replayWith({ kind: 'clock', time: '09:32' }, { kind: 'clock', time: '09:37' })
-  assert.deepEqual(clocked.fills.map(f => [f.reason, f.quantity, f.at]), [['BREAKOUT', 260, istTime(DAY, '09:21')], ['TARGET_1', 130, istTime(DAY, '09:32')], ['TARGET_2', 130, istTime(DAY, '09:37')]])
-  assert.equal(clocked.fills[1].timing, 'scheduled-open')
 })
 
 test('controller pump executes due time targets without requiring a new candle or a profitable price', async () => {

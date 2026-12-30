@@ -1,6 +1,6 @@
 import { Play, Square, ArrowUpDown, AlertCircle, Info } from 'lucide-react'
 import type { Mode, Side, TradingSession } from '../../shared/model'
-import type { StrategySettings } from '../../shared/settings'
+import { isSquareOffEnabled, type StrategySettings } from '../../shared/settings'
 import { directionOf } from '../../shared/strategy'
 import type { useDashboard } from '../hooks/useDashboard'
 import { money } from '../lib/format'
@@ -56,7 +56,7 @@ export function PortfolioHeroCard({
   const local = new Date(now + 330 * 60_000)
   const minutes = local.getUTCHours() * 60 + local.getUTCMinutes()
   const cutoffMinutes = Number(settings.cutoff.slice(0, 2)) * 60 + Number(settings.cutoff.slice(3))
-  const inWindow = ![0, 6].includes(local.getUTCDay()) && minutes >= 540 && minutes < cutoffMinutes
+  const inWindow = ![0, 6].includes(local.getUTCDay()) && minutes >= 540 && minutes < (isSquareOffEnabled(settings) ? cutoffMinutes : 930)
   const resumeDay = session?.date === local.toISOString().slice(0, 10) && session.mode === shownMode
   const claimedStop = resumeDay ? session?.claimTriggered : undefined
 

@@ -9,7 +9,7 @@ import { applyFill, candleSignal, isEntryReason, levels, observeReentry, orderQu
 import { aggregateReference, completedBoundary, isTradingDay, istDate, istTime } from './time.ts'
 import type { Store } from './store.ts'
 import type { MarketFeed } from './feed.ts'
-import { DEFAULT_SETTINGS, SELL_DEFAULT_SETTINGS, BOTH_DEFAULT_SETTINGS, sameSettings, settingsFor, validateSettings, productFor, pnlClaimLimits } from '../shared/settings.ts'
+import { DEFAULT_SETTINGS, SELL_DEFAULT_SETTINGS, BOTH_DEFAULT_SETTINGS, effectiveCutoff, isSquareOffEnabled, sameSettings, settingsFor, validateSettings, productFor, pnlClaimLimits } from '../shared/settings.ts'
 import type { StrategySettings } from '../shared/settings.ts'
 import { rejectionSummary, matchesPositionRow, isNiftyDerivativePosition } from './orderIdentity.ts'
 
@@ -138,14 +138,30 @@ export class Controller {
   }
   connected(): boolean { return this.verified && !!this.broker.credentials && this.broker.credentials.expiresAt > this.now() }
   strategySettings(direction: StrategyDirection = 'buy'): StrategySettings { return structuredClone(direction === 'sell' ? this.sellPreferences : direction === 'both' ? this.bothPreferences : this.preferences) }
+  reloadStrategySettings(): void {
+    const safeSettings = (raw: unknown, fallback: StrategySettings): StrategySettings => {
+      try { return validateSettings(raw) } catch { return structuredClone(fallback) }
+    }
+    const savedSettings = this.store.get?.('strategy:settings')
+    if (savedSettings) this.preferences = safeSettings(savedSettings, DEFAULT_SETTINGS)
+    const savedSell = this.store.get?.('strategy:settings:sell')
+    if (savedSell) this.sellPreferences = safeSettings({ ...(savedSell as object), direction: 'sell' }, SELL_DEFAULT_SETTINGS)
+    const savedBoth = this.store.get?.('strategy:settings:both')
+    if (savedBoth) this.bothPreferences = safeSettings({ ...(savedBoth as object), direction: 'both' }, BOTH_DEFAULT_SETTINGS)
+  }
   saveStrategySettings(input: unknown): StrategySettings {
     const settings = validateSettings(input)
     if (!this.store.put) throw new Error('Persistent settings storage is unavailable.')
-    const key = directionOf(settings) === 'sell' ? 'strategy:settings:sell' : directionOf(settings) === 'both' ? 'strategy:settings:both' : 'strategy:settings'
+    const dir = directionOf(settings)
+    const key = dir === 'sell' ? 'strategy:settings:sell' : dir === 'both' ? 'strategy:settings:both' : 'strategy:settings'
     this.store.put(key, settings)
-    if (directionOf(settings) === 'sell') this.sellPreferences = settings
-    else if (directionOf(settings) === 'both') this.bothPreferences = settings
+    if (dir === 'sell') this.sellPreferences = settings
+    else if (dir === 'both') this.bothPreferences = settings
     else this.preferences = settings
+    if (this.session && directionOf(this.session.settings) === dir && input && typeof input === 'object' && (input as Record<string, unknown>).squareOffEnabled !== undefined) {
+      this.session.settings = { ...settingsFor(this.session), squareOffEnabled: isSquareOffEnabled(settings) }
+      this.save()
+    }
     this.onChange(); return structuredClone(settings)
   }
   private connectionSnapshot(): BrokerConnection {
@@ -272,7 +288,7 @@ export class Controller {
         }
       }
       if (this.session && (['armed', 'preparing', 'running'].includes(this.session.status) || wasTransient && this.session.status === 'blocked' && !this.session.pending) && this.session.date === today
-        && this.now() < istTime(this.session.date, settingsFor(this.session).cutoff)) {
+        && this.now() < istTime(this.session.date, effectiveCutoff(settingsFor(this.session)))) {
         if (this.session.mode === 'live' && !this.session.pending) {
           await this.checkPositions(false)
           if (!this.session.pnlVerified) { this.session.status = 'blocked'; this.note('Saved broker quantities do not match. Reconcile this same day-session before resuming.', 'error'); return }
@@ -400,7 +416,8 @@ export class Controller {
       }
       if (active(this.session)) throw new Error('The strategy is already running.')
       if (hasExposure(this.session)) throw new Error('Reconcile the saved position or order before starting.')
-      if (!isTradingDay(now) || now < istTime(date, '09:00') || now >= istTime(date, preferences.cutoff)) throw new Error(`Start on a trading weekday between 09:00 and ${preferences.cutoff} IST.`)
+      const startLimit = effectiveCutoff(preferences)
+      if (!isTradingDay(now) || now < istTime(date, '09:00') || now >= istTime(date, startLimit)) throw new Error(`Start on a trading weekday between 09:00 and ${startLimit} IST.`)
       const previous = this.session
       if (!previous || previous.date !== date || previous.account !== this.broker.credentials!.account || previous.mode !== mode || directionOf(previous.settings) !== direction) {
         this.session = this.store.loadSession(this.broker.credentials!.account, date, mode, direction) ?? { id: randomUUID(), date, mode, account: this.broker.credentials!.account, status: 'armed',
@@ -536,7 +553,7 @@ export class Controller {
     const buy = isEntryReason(reason)
     const manual = reason === 'MANUAL_ENTRY'
     if (buy && (this.stopRequested || session.claimTriggered || !manual && session.status !== 'running' || !session.pnlVerified
-      || !manual && !settingsFor(session).enabledSides.includes(side) || this.now() >= istTime(session.date, settingsFor(session).cutoff))) return
+      || !manual && !settingsFor(session).enabledSides.includes(side) || this.now() >= istTime(session.date, effectiveCutoff(settingsFor(session))))) return
     const quantity = orderQuantity(leg, reason, settingsFor(session))
     if (quantity <= 0) return
     let mark = this.fresh(side)
@@ -551,7 +568,7 @@ export class Controller {
       mark = this.fresh(side)
     }
     // Stop can arrive while broker position verification is in flight.
-    if (buy && (this.stopRequested || session.claimTriggered || this.now() >= istTime(session.date, settingsFor(session).cutoff))) return
+    if (buy && (this.stopRequested || session.claimTriggered || this.now() >= istTime(session.date, effectiveCutoff(settingsFor(session))))) return
     if (buy && !mark && hadMarkBeforePositions) {
       await this.loadQuotes([side])
       mark = this.fresh(side)
@@ -564,7 +581,7 @@ export class Controller {
     }
     // Quote/position reads may finish after Stop, cutoff, logout or signal expiry.
     if (buy && (!this.connected() || this.stopRequested || session.claimTriggered || session !== this.session || !manual && session.status !== 'running'
-      || this.now() >= istTime(session.date, settingsFor(session).cutoff)
+      || this.now() >= istTime(session.date, effectiveCutoff(settingsFor(session)))
       || !manual && leg.pendingBreakout && this.now() - leg.pendingBreakout.candle.end > 90_000)) return
     mark = this.fresh(side)
     const dir = directionOf(settingsFor(session))
@@ -692,7 +709,7 @@ export class Controller {
       }
       if (input.action === 'force_entry') {
         if (leg.position) throw new Error(`${side} already has an open position.`)
-        if (this.now() >= istTime(session.date, settingsFor(session).cutoff)) throw new Error('Cannot enter after daily cutoff time.')
+        if (this.now() >= istTime(session.date, effectiveCutoff(settingsFor(session)))) throw new Error('Cannot enter after daily cutoff time.')
         if (session.claimTriggered) throw new Error('P&L Claim closed today’s session.')
         const dir: 'buy' | 'sell' = input.direction === 'sell' ? 'sell' : 'buy'
         if (session.status !== 'running' && session.status !== 'stopped') throw new Error('Session must be running or stopped flat before manual entry.')
@@ -724,7 +741,7 @@ export class Controller {
         }
       }
       if (oppositeLeg.position) throw new Error(`${opposite} already has an open position.`)
-      if (this.now() >= istTime(session.date, settingsFor(session).cutoff)) throw new Error(`Closed ${side}, but cannot enter ${opposite} after cutoff.`)
+      if (this.now() >= istTime(session.date, effectiveCutoff(settingsFor(session)))) throw new Error(`Closed ${side}, but cannot enter ${opposite} after cutoff.`)
       await this.submit(opposite, 'MANUAL_ENTRY', input.direction === 'sell' ? 'sell' : 'buy')
       const detail = oppositeLeg.position
         ? `Manually switched from ${side} to ${opposite}.`
@@ -738,35 +755,44 @@ export class Controller {
     profitClaimInr?: number
     lossClaimInr?: number
     stopLossPoints?: number
+    squareOffEnabled?: boolean
+    strategy?: StrategyDirection
   }): Promise<StrategySettings> {
     return this.exclusive(async () => {
-      const base = this.session ? settingsFor(this.session) : this.preferences
-      const merged = validateSettings({
-        ...base,
+      const targetDir: StrategyDirection = this.session
+        ? directionOf(this.session.settings)
+        : (input.strategy === 'sell' || input.strategy === 'both' ? input.strategy : 'buy')
+      const savedBase = this.strategySettings(targetDir)
+      const sessionBase = this.session ? settingsFor(this.session) : savedBase
+      const patch = {
         ...(input.pnlGuardEnabled !== undefined ? { pnlGuardEnabled: input.pnlGuardEnabled } : {}),
         ...(input.profitClaimInr !== undefined ? { profitClaimInr: input.profitClaimInr } : {}),
         ...(input.lossClaimInr !== undefined ? { lossClaimInr: input.lossClaimInr } : {}),
         ...(input.stopLossPoints !== undefined ? { stopLossPoints: input.stopLossPoints } : {}),
-      })
+        ...(input.squareOffEnabled !== undefined ? { squareOffEnabled: input.squareOffEnabled } : {}),
+      }
+      const mergedProfile = validateSettings({ ...savedBase, ...patch })
       if (this.session) {
+        const mergedSession = validateSettings({ ...sessionBase, ...patch })
         this.session.settings = {
-          ...settingsFor(this.session),
-          pnlGuardEnabled: merged.pnlGuardEnabled,
-          profitClaimInr: merged.profitClaimInr,
-          lossClaimInr: merged.lossClaimInr,
-          stopLossPoints: merged.stopLossPoints,
+          ...sessionBase,
+          pnlGuardEnabled: mergedSession.pnlGuardEnabled,
+          profitClaimInr: mergedSession.profitClaimInr,
+          lossClaimInr: mergedSession.lossClaimInr,
+          stopLossPoints: mergedSession.stopLossPoints,
+          ...(mergedSession.squareOffEnabled !== undefined ? { squareOffEnabled: mergedSession.squareOffEnabled } : {}),
         }
         this.session.claimWarning = null
-        this.recordIntervention('update_protection', `Protection updated for active session: P&L Claim ${merged.pnlGuardEnabled ? 'ON' : 'OFF'} (+₹${merged.profitClaimInr ?? 0} / −₹${merged.lossClaimInr ?? 0}), SL ${merged.stopLossPoints ?? 0} pts.`)
+        this.recordIntervention('update_protection', `Protection updated for active session: P&L Claim ${mergedSession.pnlGuardEnabled ? 'ON' : 'OFF'} (+₹${mergedSession.profitClaimInr ?? 0} / −₹${mergedSession.lossClaimInr ?? 0}), SL ${mergedSession.stopLossPoints ?? 0} pts, Square-off ${isSquareOffEnabled(mergedSession) ? `ON (${mergedSession.cutoff})` : 'OFF'}.`)
         this.note('Today’s protection & P&L Claim settings updated without altering references or trade history.')
       }
-      const key = directionOf(merged) === 'sell' ? 'strategy:settings:sell' : directionOf(merged) === 'both' ? 'strategy:settings:both' : 'strategy:settings'
-      this.store.put?.(key, merged)
-      if (directionOf(merged) === 'sell') this.sellPreferences = merged
-      else if (directionOf(merged) === 'both') this.bothPreferences = merged
-      else this.preferences = merged
+      const key = directionOf(mergedProfile) === 'sell' ? 'strategy:settings:sell' : directionOf(mergedProfile) === 'both' ? 'strategy:settings:both' : 'strategy:settings'
+      this.store.put?.(key, mergedProfile)
+      if (directionOf(mergedProfile) === 'sell') this.sellPreferences = mergedProfile
+      else if (directionOf(mergedProfile) === 'both') this.bothPreferences = mergedProfile
+      else this.preferences = mergedProfile
       this.onChange()
-      return structuredClone(merged)
+      return structuredClone(mergedProfile)
     })
   }
   private checkPnlClaim(session: TradingSession | null): 'PROFIT_CLAIM' | 'LOSS_CLAIM' | null {
@@ -840,7 +866,8 @@ export class Controller {
         if (isPreviousDay && hasExposure(session)) {
           this.note('Previous trading day position detected — executing automatic next-day square-off cleanup (no carry-forward).', 'error')
         }
-        if (isPreviousDay || now >= istTime(session.date, settingsFor(session).cutoff) || this.stopRequested || session.claimTriggered) session.status = 'stopping'
+        const sessionSettings = settingsFor(session)
+        if (isPreviousDay || (isSquareOffEnabled(sessionSettings) && now >= istTime(session.date, sessionSettings.cutoff)) || this.stopRequested || session.claimTriggered) session.status = 'stopping'
         if (session.pending) {
           if (now - this.lastPendingAttempt >= 250) await this.resolvePending()
           return
@@ -1010,7 +1037,7 @@ export class Controller {
       if (!fetched.length) return
       await this.exclusive(async () => {
         if (this.session !== session || session.status !== 'running' || session.pending || this.stopRequested || session.claimTriggered
-          || this.now() >= istTime(session.date, settingsFor(session).cutoff)) return
+          || this.now() >= istTime(session.date, effectiveCutoff(settingsFor(session)))) return
         const sessionSettings = settingsFor(session)
         const actions: Array<{ side: Side; signal: 'BREAKOUT' | 'LOWER_CLOSE' | 'UPPER_CLOSE' }> = []
         for (const { side, bars } of fetched) {
@@ -1078,7 +1105,7 @@ export class Controller {
         actions.sort((a, b) => Number(a.signal === 'BREAKOUT') - Number(b.signal === 'BREAKOUT'))
         for (const { side, signal } of actions) {
           if (session.pending || this.stopRequested || session.claimTriggered || session !== this.session || session.status !== 'running'
-            || this.now() >= istTime(session.date, sessionSettings.cutoff)) break
+            || this.now() >= istTime(session.date, effectiveCutoff(sessionSettings))) break
           await this.submit(side, signal)
         }
       })

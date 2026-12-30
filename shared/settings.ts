@@ -11,6 +11,7 @@ export interface StrategySettings {
   target1Rule?: TargetRule; target2Rule?: TargetRule;
   target1Enabled?: boolean; target2Enabled?: boolean;
   stopLossPoints?: number;
+  squareOffEnabled?: boolean;
   pnlGuardEnabled?: boolean;
   profitClaimInr?: number;
   lossClaimInr?: number;
@@ -31,7 +32,7 @@ export const LEGACY_SETTINGS: StrategySettings = { ...DEFAULT_SETTINGS, cutoff: 
 export function validateSettings(input: unknown): StrategySettings {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Strategy settings must be an object.')
   const body = input as Record<string, unknown>
-  for (const key of ['target1Enabled', 'target2Enabled', 'pnlGuardEnabled']) if (body[key] !== undefined && typeof body[key] !== 'boolean') throw new Error(`${key} must be enabled or disabled.`)
+  for (const key of ['target1Enabled', 'target2Enabled', 'squareOffEnabled', 'pnlGuardEnabled']) if (body[key] !== undefined && typeof body[key] !== 'boolean') throw new Error(`${key} must be enabled or disabled.`)
   const bothTargets = body.target1Enabled !== false && body.target2Enabled !== false
   if (body.product !== undefined && body.product !== 'MIS' && body.product !== 'NRML') throw new Error('Choose Day Trade (MIS) or Carry Forward (NRML) for NIFTY options.')
   if (body.direction !== undefined && !['buy', 'sell', 'both'].includes(String(body.direction))) throw new Error('Choose the Buy, Sell, or Both strategy.')
@@ -73,6 +74,7 @@ export function validateSettings(input: unknown): StrategySettings {
   return {
     ...(body.target1Enabled !== undefined ? { target1Enabled: body.target1Enabled as boolean } : {}),
     ...(body.target2Enabled !== undefined ? { target2Enabled: body.target2Enabled as boolean } : {}),
+    ...(body.squareOffEnabled !== undefined ? { squareOffEnabled: body.squareOffEnabled as boolean } : {}),
     ...(body.product !== undefined ? { product: body.product as BrokerProduct } : {}),
     ...(body.direction === 'sell' ? { direction: 'sell' as const } : body.direction === 'both' ? { direction: 'both' as const } : {}),
     ...(target1Rule ? { target1Rule } : {}),
@@ -100,13 +102,19 @@ export function pnlClaimLimits(settings?: Pick<StrategySettings, 'pnlGuardEnable
   const lossClaimInr = enabled && (settings?.lossClaimInr ?? 0) > 0 ? settings!.lossClaimInr! : 0
   return { enabled: enabled && (profitClaimInr > 0 || lossClaimInr > 0), profitClaimInr, lossClaimInr }
 }
+export function isSquareOffEnabled(settings?: Pick<StrategySettings, 'squareOffEnabled'> | null): boolean {
+  return settings?.squareOffEnabled !== false
+}
+export function effectiveCutoff(settings?: Pick<StrategySettings, 'cutoff' | 'squareOffEnabled'> | null): string {
+  return isSquareOffEnabled(settings) ? (settings?.cutoff ?? DEFAULT_SETTINGS.cutoff) : '15:30'
+}
 export function settingsFor(session?: { settings?: StrategySettings } | null): StrategySettings { return session ? session.settings ?? LEGACY_SETTINGS : DEFAULT_SETTINGS }
 export function sameSettings(a: StrategySettings, b: StrategySettings) {
   const canonical = (s: StrategySettings) => {
     const v = validateSettings(s)
-    const { product: _product, pnlGuardEnabled: _pg, profitClaimInr: _pc, lossClaimInr: _lc, ...rest } = v
+    const { product: _product, squareOffEnabled: _so, pnlGuardEnabled: _pg, profitClaimInr: _pc, lossClaimInr: _lc, ...rest } = v
     const claim = pnlClaimLimits(v)
-    return { target1Enabled: true, target2Enabled: true, target1Rule: targetRule(v, 1), target2Rule: targetRule(v, 2), ...rest, product: productFor(v), target1Points: 0, target2Points: 0, pnlGuardEnabled: claim.enabled, profitClaimInr: claim.profitClaimInr, lossClaimInr: claim.lossClaimInr }
+    return { target1Enabled: true, target2Enabled: true, squareOffEnabled: isSquareOffEnabled(v), target1Rule: targetRule(v, 1), target2Rule: targetRule(v, 2), ...rest, product: productFor(v), target1Points: 0, target2Points: 0, pnlGuardEnabled: claim.enabled, profitClaimInr: claim.profitClaimInr, lossClaimInr: claim.lossClaimInr }
   }
   return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b))
 }

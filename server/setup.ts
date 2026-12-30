@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { isIPv4 } from 'node:net'
 import type { ExecutionSetup, NetworkProfile } from '../shared/setup.ts'
-import type { BacktestRepository } from './backtest/service.ts'
+import type { KeyValueRepository } from './repository.ts'
 import { createProxyFetcher, egressModeOf, formatEgressLabel, validateEgressRoute } from './proxy.ts'
 import type { ValidateProxyOptions } from './proxy.ts'
 
@@ -62,7 +62,7 @@ export class ExecutionNetwork {
   private observedRouteUrl: string | null | undefined = undefined
   private routeGeneration = 0
   constructor(
-    private repository: BacktestRepository,
+    private repository: KeyValueRepository,
     private context: () => Context,
     private environment: () => NodeJS.ProcessEnv = () => process.env,
     private observe: () => Promise<string> = observeExecutionIPv4,

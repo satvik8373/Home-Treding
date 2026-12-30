@@ -1,7 +1,7 @@
 import { directionOf, strategyName } from '../../shared/strategy';
 import { targetLabel } from '../../shared/targets';
 import { Dialog } from "./Dialog";
-import { DEFAULT_SETTINGS, pnlClaimLimits } from '../../shared/settings';
+import { DEFAULT_SETTINGS, isSquareOffEnabled, pnlClaimLimits } from '../../shared/settings';
 import type { StrategySettings } from '../../shared/settings';
 
 const rules = (settings: StrategySettings) => {
@@ -39,7 +39,9 @@ const rules = (settings: StrategySettings) => {
     ],
     [
       "Cutoff",
-      `${settings.cutoff} IST: block entries and square off held strategy positions. Stop uses the same exit flow.`,
+      isSquareOffEnabled(settings)
+        ? `${settings.cutoff} IST: block entries and square off held strategy positions. Stop uses the same exit flow.`
+        : `Auto square-off is OFF. Manual Stop, reference stop, targets, candle exits, P&L Claim and broker MIS auto square-off still apply.`,
     ],
     [
       "P&L Claim",

@@ -9308,8 +9308,7 @@ tr:hover td {
 /* Global Unboxed Polish: Remove remaining heavy boxy containers */
 .setup-card,
 .transparency-card,
-.analytics-card,
-.backtest-card {
+.analytics-card {
   background: transparent !important;
   border: none !important;
   border-radius: 0 !important;

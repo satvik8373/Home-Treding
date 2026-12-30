@@ -2,13 +2,13 @@ import { BrandLogo } from './components/BrandLogo'
 import { directionOf, positionPnl } from '../shared/strategy'
 import type { StrategyDirection } from '../shared/strategy'
 import './components/StrategySettingsPanel.css'
+import './components/MultiStrategySummary.css'
 import { StrategySettingsPanel } from './components/StrategySettingsPanel'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   LayoutGrid,
   ArrowLeftRight,
   Wallet,
-  FileText,
   BellRing,
   SlidersHorizontal,
   Radio,
@@ -29,11 +29,11 @@ import { MarketChart } from './components/MarketChart'
 import { RulesDialog } from './components/RulesDialog'
 import { PortfolioHeroCard } from './components/PortfolioHeroCard'
 import { StrategyTopBar } from './components/StrategyTopBar'
+import { MultiStrategySummary, computeMultiStrategyTotals } from './components/MultiStrategySummary'
 import { LegCard } from './components/LegCard'
 import { OrdersPanel } from './components/OrdersPanel'
 import { TradesPanel } from './components/TradesPanel'
 import { clock } from './lib/format'
-import { BacktestPanel } from './components/BacktestPanel'
 import { TransparencyPanel } from './components/TransparencyPanel'
 import { AnalyticsPanel } from './components/AnalyticsPanel'
 import { InsightsPanel } from './components/InsightsPanel'
@@ -51,7 +51,6 @@ const viewIcons: Record<WorkspaceView, React.ComponentType<{ size?: number; stro
   market: LayoutGrid,
   explore: ArrowLeftRight,
   analytics: Wallet,
-  backtest: FileText,
   audit: BellRing,
   settings: SlidersHorizontal,
 }
@@ -60,12 +59,11 @@ const mobileTabLabels: Record<WorkspaceView, string> = {
   market: 'Home',
   explore: 'Orders',
   analytics: 'Analytics',
-  backtest: 'Backtest',
   audit: 'Alerts',
   settings: 'Settings',
 }
 
-const navDockTabs: WorkspaceView[] = ['market', 'explore', 'analytics', 'backtest', 'settings']
+const navDockTabs: WorkspaceView[] = ['market', 'explore', 'analytics', 'audit', 'settings']
 
 export default function App() {
   const deployment = useDeployment()
@@ -176,6 +174,11 @@ export default function App() {
     return !!s && s.mode === 'live' && (['armed', 'preparing', 'running', 'stopping'].includes(s.status) || !!s.pending || Object.values(s.legs).some(l => !!l?.position))
   }) ?? null
   const feedStale = data?.feedStale === true
+  const multiTotals = computeMultiStrategyTotals(
+    data?.sessions ?? (engineSession ? { [directionOf(engineSession.settings)]: engineSession } : undefined),
+    data?.marks,
+    now,
+  )
   const selectedSettings =
     data?.strategyProfiles?.[chosenDirection] ??
     (chosenDirection === 'sell'
@@ -386,7 +389,7 @@ export default function App() {
                       : 'Dashboard connection could not be verified'}
                   </strong>
                   <p>
-                    You can view the dashboard and strategy rules. Market data, broker connection, backtests and orders are
+                    You can view the dashboard and strategy rules. Market data, broker connection and orders are
                     unavailable until the hosted engine is connected.
                   </p>
                 </div>
@@ -468,6 +471,16 @@ export default function App() {
                 setLiveAck(false)
               }}
               onRules={() => setRulesDialog(true)}
+            />
+
+            {/* Combined Multi-Strategy Total P&L (shown when 2+ strategies are started) */}
+            <MultiStrategySummary
+              totals={multiTotals}
+              selectedDirection={chosenDirection}
+              onSelect={(dir) => {
+                setSelectedDirection(dir)
+                setLiveAck(false)
+              }}
             />
 
             {/* Primary Portfolio Hero Balance */}
@@ -671,22 +684,11 @@ export default function App() {
           </div>
         </div>
 
-        {/* 4. Backtest View */}
-        <div hidden={view !== 'backtest'}>
-          <BacktestPanel
-            visible={view === 'backtest'}
-            now={now}
-            connected={connected}
-            online={online}
-            working={working}
-            action={action}
-            settings={selectedSettings}
-          />
-        </div>
-
-        {/* 5. Audit Transparency View */}
+        {/* 4. Audit Transparency View */}
         <div hidden={view !== 'audit'}>
-          <TransparencyPanel data={data} visible={view === 'audit'} now={now} online={online} />
+          <div className="neo-mobile-canvas">
+            <TransparencyPanel data={data} visible={view === 'audit'} now={now} online={online} />
+          </div>
         </div>
 
         {/* 6. Analytics View */}

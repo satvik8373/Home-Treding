@@ -1,174 +1,191 @@
-/* Shared by the first HTML paint and the session check; no artificial loading delay. */
-body { margin: 0; background: #f6f8fb; }
+/* Shared by the first HTML paint and the session check; no artificial loading delay.
+   Follows strict flat institutional styling: solid opaque surfaces, neutral hairline borders,
+   zero gradients, zero neon/glow, zero blinking/pulsing dots. */
+body {
+  margin: 0;
+  background: #f8fafc;
+}
+
 .startup-screen {
   box-sizing: border-box;
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   width: 100%;
   max-width: none;
   min-height: 100vh;
   min-height: 100dvh;
   margin: 0;
-  padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
-  background: var(--canvas, #f6f8fb);
-  color: var(--ink, #0f172a);
-  font-family: var(--font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+  padding: max(32px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right)) max(32px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+  background: #f8fafc;
+  color: #0f172a;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
-.startup-content {
+
+.startup-shell {
+  width: 100%;
+  max-width: 400px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 24px;
-  text-align: center;
+  gap: 20px;
 }
+
+.startup-panel {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 40px 36px 32px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+}
+
 .startup-brand {
+  width: 100%;
   display: flex;
   align-items: center;
-  gap: 12px;
+  justify-content: flex-start;
 }
-.startup-brand img {
-  width: 44px;
-  height: 44px;
-  border-radius: 11px;
-  object-fit: cover;
-}
-.startup-brand > div {
-  text-align: left;
-}
-.startup-brand h1 {
-  margin: 0;
-  font-size: 20px;
-  line-height: 1.2;
-  font-weight: 700;
-  letter-spacing: .07em;
-  color: inherit;
-}
-.startup-brand span {
-  display: block;
-  margin-top: 5px;
-  font-size: 9px;
-  line-height: 1.3;
-  font-weight: 500;
-  letter-spacing: .22em;
-  color: var(--text-secondary, #64748b);
-}
+
 .startup-brand .brand-lockup {
-  width: 174px;
-  height: 55.68px;
+  display: block;
+  width: 204px;
+  height: 65.28px;
+  max-width: 100%;
   border-radius: 0;
   object-fit: contain;
 }
 
-/* ==========================================================================
-   ANIMATED TRADING GRAPH SPLASH LOADER (Pure Green & Electric Blue Edition)
-   ========================================================================== */
-.startup-trading-loader {
+.startup-divider {
+  width: 100%;
+  height: 1px;
+  margin: 24px 0 22px;
+  background: #f1f5f9;
+  border: 0;
+}
+
+.startup-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+}
+
+.startup-badge {
+  display: inline-block;
+  padding: 4px 9px;
+  background: #f1f5f9;
+  color: #475569;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.startup-subtitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.5;
+  color: #475569;
+}
+
+.startup-progress-wrap {
+  width: 100%;
+  margin-top: 26px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.startup-progress-track {
+  position: relative;
+  width: 100%;
+  height: 3px;
+  background: #f1f5f9;
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.startup-progress-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 38%;
+  height: 100%;
+  background: #102035;
+  border-radius: 2px;
+  transform: translateX(-100%);
+  animation: startupProgressSlide 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes startupProgressSlide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(270%); }
+}
+
+.startup-status-row {
+  width: 100%;
   display: flex;
   align-items: center;
-  justify-content: center;
-  margin-top: 6px;
-  filter: drop-shadow(0 4px 14px rgba(16, 185, 129, 0.18));
+  justify-content: space-between;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
-.trading-loader-svg {
-  display: block;
-  overflow: visible;
+.startup-status-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #0f172a;
 }
 
-/* Background Depth / Volume Bars (Blue into Pure Green Progression) */
-.loader-bar {
-  transform-origin: bottom;
-  animation: loaderBarPulse 1.8s ease-in-out infinite alternate;
-}
-.loader-bar-1 { fill: #e2e8f0; animation-delay: 0s; }
-.loader-bar-2 { fill: #bae6fd; animation-delay: 0.18s; }
-.loader-bar-3 { fill: #7dd3fc; animation-delay: 0.36s; }
-.loader-bar-4 { fill: #67e8f9; animation-delay: 0.54s; }
-.loader-bar-5 { fill: #6ee7b7; animation-delay: 0.72s; }
-.loader-bar-6 { fill: #10b981; animation-delay: 0.90s; }
-
-@keyframes loaderBarPulse {
-  0% { transform: scaleY(0.65); opacity: 0.5; }
-  100% { transform: scaleY(1.08); opacity: 1; }
+.startup-status-exchange {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  color: #64748b;
 }
 
-/* Dynamic Upward Curve Stroke Draw (Blue to Green) */
-.loader-curve-line {
-  stroke-dasharray: 180;
-  stroke-dashoffset: 180;
-  animation: drawLoaderCurve 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+.startup-footer {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  color: #64748b;
+  text-transform: uppercase;
+  text-align: center;
 }
 
-@keyframes drawLoaderCurve {
-  0% {
-    stroke-dashoffset: 180;
-    opacity: 0.3;
+.startup-footer span {
+  margin: 0 6px;
+  color: #cbd5e1;
+}
+
+@media (max-width: 480px) {
+  .startup-panel {
+    padding: 32px 24px 26px;
+    border-radius: 12px;
   }
-  42% {
-    stroke-dashoffset: 0;
-    opacity: 1;
-  }
-  82% {
-    stroke-dashoffset: 0;
-    opacity: 1;
-  }
-  100% {
-    stroke-dashoffset: 0;
-    opacity: 0.4;
+
+  .startup-brand .brand-lockup {
+    width: 184px;
+    height: 58.88px;
   }
 }
 
-/* Area Fill with Shimmer & Pure Green Breathing Expansion */
-.loader-area-fill {
-  animation: fillLoaderArea 2.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-  transform-origin: bottom;
-}
-
-@keyframes fillLoaderArea {
-  0% {
-    opacity: 0;
-    transform: scaleY(0.3);
-  }
-  42% {
-    opacity: 1;
-    transform: scaleY(1);
-  }
-  82% {
-    opacity: 1;
-    transform: scaleY(1);
-  }
-  100% {
-    opacity: 0.25;
-    transform: scaleY(0.9);
-  }
-}
-
-/* Live Beacon Price Dot (Pure Green) */
-.loader-beacon-core {
-  animation: beaconCoreGlow 2.2s ease-in-out infinite;
-}
-
-@keyframes beaconCoreGlow {
-  0%, 20% { transform: scale(0); opacity: 0; }
-  42%, 82% { transform: scale(1); opacity: 1; }
-  100% { opacity: 0.5; }
-}
-
-/* Radar Pulse Wave Ripple (Pure Green) */
-.loader-beacon-radar {
-  animation: beaconRadarPing 1.4s cubic-bezier(0, 0.2, 0.8, 1) infinite;
-  transform-origin: 122px 7px;
-}
-
-@keyframes beaconRadarPing {
-  0% {
-    r: 3.2;
-    opacity: 0.95;
-    stroke-width: 1.5;
-  }
-  75%, 100% {
-    r: 10;
-    opacity: 0;
-    stroke-width: 0.5;
+@media (prefers-reduced-motion: reduce) {
+  .startup-progress-bar {
+    animation: none;
+    transform: translateX(0);
+    width: 45%;
   }
 }

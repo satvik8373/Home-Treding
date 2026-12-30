@@ -7,7 +7,8 @@ import { HomeLogsPanel } from '../src/components/HomeLogsPanel'
 import { LegCard } from '../src/components/LegCard'
 import { OrdersPanel } from '../src/components/OrdersPanel'
 import { TradesPanel } from '../src/components/TradesPanel'
-import { DEFAULT_SETTINGS } from '../shared/settings'
+import { MultiStrategySummary, computeMultiStrategyTotals } from '../src/components/MultiStrategySummary'
+import { DEFAULT_SETTINGS, SELL_DEFAULT_SETTINGS } from '../shared/settings'
 import type { TradingSession, OrderAudit, Trade } from '../shared/model'
 
 const now = Date.UTC(2026, 10, 13, 4, 30)
@@ -112,4 +113,47 @@ test('hero removes inline logs while bottom HomeLogsPanel shows all engine activ
   assert.match(ceHtml, /Target 1/)
   assert.match(peHtml, /PUT/)
   assert.match(peHtml, /Target 2/)
+})
+
+test('MultiStrategySummary combines BUY, SELL, and BOTH P&L and hides when fewer than 2 strategies started', () => {
+  const mkLeg = (token: string, realized: number, direction: 'buy' | 'sell', avg: number, qty: number) => ({
+    contract: { token, symbol: `NIFTY-${token}`, expiry: '2026-11-19', strike: 25000, lotSize: 65, side: 'CE' as const },
+    reference: { start: now - 60_000, end: now, open: 100, high: 105, low: 95, close: 100 },
+    upper: 100.09, lower: 99.91, realized, entries: 1, lastCandleEnd: now, exitReason: null,
+    position: qty ? { entryAt: now - 1000, average: avg, quantity: qty, entryQuantity: qty, target1Remaining: 0, direction } : null,
+  })
+  const buySession: TradingSession = {
+    ...session('running'), id: 'b1', mode: 'paper', pnlVerified: true, settings: DEFAULT_SETTINGS,
+    legs: { CE: mkLeg('101', 500, 'buy', 100, 100) },
+  }
+  const sellSession: TradingSession = {
+    ...session('running'), id: 's1', mode: 'live', pnlVerified: true, settings: SELL_DEFAULT_SETTINGS,
+    legs: { CE: mkLeg('102', -200, 'sell', 150, 50) },
+  }
+  const singleTotals = computeMultiStrategyTotals({ buy: buySession }, { '101': { token: '101', price: 110, receivedAt: now, source: 'websocket' } }, now)
+  assert.equal(renderToStaticMarkup(createElement(MultiStrategySummary, { totals: singleTotals, selectedDirection: 'buy' })), '')
+
+  const marks = {
+    '101': { token: '101', price: 110, receivedAt: now, source: 'websocket' as const }, // buy open: +1000
+    '102': { token: '102', price: 140, receivedAt: now, source: 'websocket' as const }, // sell open: +500
+  }
+  const totals = computeMultiStrategyTotals({ buy: buySession, sell: sellSession }, marks, now)
+  assert.equal(totals.activeCount, 2)
+  assert.equal(totals.realized, 300)
+  assert.equal(totals.openPnl, 1500)
+  assert.equal(totals.total, 1800)
+  assert.equal(totals.incomplete, false)
+  const html = renderToStaticMarkup(createElement(MultiStrategySummary, { totals, selectedDirection: 'buy' }))
+  assert.match(html, /Combined multi-strategy P&amp;L/)
+  assert.match(html, /1,800\.00/)
+  assert.match(html, /2 active · 2 started/)
+  assert.match(html, /009 BUY/)
+  assert.match(html, /009 SELL/)
+
+  // Missing fresh mark keeps combined total honestly unknown rather than omitting a leg.
+  const stale = computeMultiStrategyTotals({ buy: buySession, sell: sellSession }, { '101': marks['101'] }, now)
+  assert.equal(stale.total, null)
+  assert.equal(stale.incomplete, true)
+  const staleHtml = renderToStaticMarkup(createElement(MultiStrategySummary, { totals: stale, selectedDirection: 'buy' }))
+  assert.match(staleHtml, /waits until every open strategy has a fresh market price/)
 })

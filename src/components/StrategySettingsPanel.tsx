@@ -4,7 +4,7 @@ import { targetLabel, targetRule } from '../../shared/targets'
 import type { TargetRule } from '../../shared/targets'
 import { useState } from 'react'
 import type { StrategySettings } from '../../shared/settings'
-import { DEFAULT_SETTINGS, sameSettings, validateSettings, productFor, pnlClaimLimits } from '../../shared/settings'
+import { DEFAULT_SETTINGS, isSquareOffEnabled, sameSettings, validateSettings, productFor, pnlClaimLimits } from '../../shared/settings'
 import type { BrokerProduct } from '../../shared/settings'
 import type { useDashboard } from '../hooks/useDashboard'
 
@@ -32,10 +32,12 @@ export function StrategySettingsPanel({ saved, effective, active, hasSession = a
   const [product, setProduct] = useState<BrokerProduct>(productFor(saved))
   const [rules, setRules] = useState<[TargetRule, TargetRule]>(() => [targetRule(saved, 1), targetRule(saved, 2)])
   const [enabled, setEnabled] = useState<[boolean, boolean]>([saved.target1Enabled !== false, saved.target2Enabled !== false])
+  const [squareOffEnabled, setSquareOffEnabled] = useState<boolean>(isSquareOffEnabled(saved))
   const [pnlGuard, setPnlGuard] = useState<boolean>(saved.pnlGuardEnabled === true)
   const [normalCutoff, setNormalCutoff] = useState(saved.target1Enabled === false && saved.target2Enabled === false ? DEFAULT_SETTINGS.cutoff : saved.cutoff)
   const [dirty, setDirty] = useState(false), [error, setError] = useState(''), [note, setNote] = useState('')
   const shownEnabled: [boolean, boolean] = dirty ? enabled : [saved.target1Enabled !== false, saved.target2Enabled !== false]
+  const shownSquareOff = dirty ? squareOffEnabled : isSquareOffEnabled(saved)
   const shownPnlGuard = dirty ? pnlGuard : saved.pnlGuardEnabled === true
   const shownRules: [TargetRule, TargetRule] = dirty ? rules : [targetRule(saved, 1), targetRule(saved, 2)]
   const [target2Draft, setTarget2Draft] = useState<string | null>(null)
@@ -43,10 +45,38 @@ export function StrategySettingsPanel({ saved, effective, active, hasSession = a
   const shownProduct = dirty ? product : productFor(saved)
   const cutoffMinutes = Number(shownCutoff.slice(0, 2)) * 60 + Number(shownCutoff.slice(3)) - 1
   const lastTargetTime = `${String(Math.floor(cutoffMinutes / 60)).padStart(2, '0')}:${String(cutoffMinutes % 60).padStart(2, '0')}`
-  const modified = dirty && (shownEnabled[0] !== (saved.target1Enabled !== false) || shownEnabled[1] !== (saved.target2Enabled !== false) || shownPnlGuard !== (saved.pnlGuardEnabled === true) || shownProduct !== productFor(saved) || JSON.stringify(shownRules) !== JSON.stringify([targetRule(saved, 1), targetRule(saved, 2)]) || numeric.some(([key]) => Number(shownForm[key] || 0) !== (saved[key] ?? 0)) || shownCutoff !== saved.cutoff || [...shownSides].sort().join() !== [...saved.enabledSides].sort().join())
-  function edit(change: { enabled?: [boolean, boolean]; pnlGuard?: boolean; product?: BrokerProduct; form?: typeof form; cutoff?: string; sides?: StrategySettings['enabledSides']; rules?: [TargetRule, TargetRule] }) { setEnabled(change.enabled ?? shownEnabled); setPnlGuard(change.pnlGuard ?? shownPnlGuard); setProduct(change.product ?? shownProduct); setTarget2Draft(null); setRules(change.rules ?? shownRules); setDirty(true); setForm(change.form ?? shownForm); setCutoff(change.cutoff ?? shownCutoff); setSides(change.sides ?? shownSides); setError(''); setNote('') }
+  const modified = dirty && (shownSquareOff !== isSquareOffEnabled(saved) || shownEnabled[0] !== (saved.target1Enabled !== false) || shownEnabled[1] !== (saved.target2Enabled !== false) || shownPnlGuard !== (saved.pnlGuardEnabled === true) || shownProduct !== productFor(saved) || JSON.stringify(shownRules) !== JSON.stringify([targetRule(saved, 1), targetRule(saved, 2)]) || numeric.some(([key]) => Number(shownForm[key] || 0) !== (saved[key] ?? 0)) || shownCutoff !== saved.cutoff || [...shownSides].sort().join() !== [...saved.enabledSides].sort().join())
+  function edit(change: { squareOff?: boolean; enabled?: [boolean, boolean]; pnlGuard?: boolean; product?: BrokerProduct; form?: typeof form; cutoff?: string; sides?: StrategySettings['enabledSides']; rules?: [TargetRule, TargetRule] }) { setSquareOffEnabled(change.squareOff ?? shownSquareOff); setEnabled(change.enabled ?? shownEnabled); setPnlGuard(change.pnlGuard ?? shownPnlGuard); setProduct(change.product ?? shownProduct); setTarget2Draft(null); setRules(change.rules ?? shownRules); setDirty(true); setForm(change.form ?? shownForm); setCutoff(change.cutoff ?? shownCutoff); setSides(change.sides ?? shownSides); setError(''); setNote('') }
   const target2Lots = target2Draft ?? (shownForm.entryLots.trim() && shownForm.target1Lots.trim() ? String(Number(shownForm.entryLots) - Number(shownForm.target1Lots)) : '')
   const changed = !sameSettings(saved, effective)
+  function applyServerSettings(fresh: StrategySettings) {
+    setForm(formOf(fresh))
+    setCutoff(fresh.cutoff)
+    setSides(fresh.enabledSides)
+    setProduct(productFor(fresh))
+    setRules([targetRule(fresh, 1), targetRule(fresh, 2)])
+    setEnabled([fresh.target1Enabled !== false, fresh.target2Enabled !== false])
+    setSquareOffEnabled(isSquareOffEnabled(fresh))
+    setPnlGuard(fresh.pnlGuardEnabled === true)
+    setTarget2Draft(null)
+    setDirty(false)
+  }
+  async function reloadFromServer(): Promise<StrategySettings | null> {
+    try {
+      const response = await fetch(`/api/strategy/settings?strategy=${directionOf(saved)}`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(8000),
+      })
+      if (!response.ok) return null
+      const body = await response.json() as { saved?: StrategySettings }
+      if (!body.saved) return null
+      const fresh = validateSettings(body.saved)
+      applyServerSettings(fresh)
+      return fresh
+    } catch {
+      return null
+    }
+  }
   async function save() {
     setError(''); setNote('')
     try {
@@ -54,9 +84,14 @@ export function StrategySettingsPanel({ saved, effective, active, hasSession = a
       if (numeric.some(([key]) => (!claimKeys.has(key) || shownPnlGuard) && !shownForm[key].trim())) throw new Error('Complete every numeric field. Use 0 only where explicitly allowed.')
       if (shownEnabled[0] && shownEnabled[1] && (!target2Lots.trim() || !Number.isInteger(Number(target2Lots)) || Number(target2Lots) < 1 || Number(shownForm.target1Lots) + Number(target2Lots) !== Number(shownForm.entryLots))) throw new Error('Target 1 lots + target 2 lots must equal entry lots, with at least 1 lot remaining for target 2.')
       const numericValues = Object.fromEntries(numeric.map(([key]) => [key, Number(shownForm[key].trim() || 0)]))
-      const settings = validateSettings({ target1Enabled: shownEnabled[0], target2Enabled: shownEnabled[1], pnlGuardEnabled: shownPnlGuard, product: shownProduct, direction: saved.direction, target1Points: saved.target1Points, target2Points: saved.target2Points, target1Rule: shownRules[0], target2Rule: shownRules[1], ...numericValues, cutoff: shownCutoff, enabledSides: shownSides })
+      const settings = validateSettings({ target1Enabled: shownEnabled[0], target2Enabled: shownEnabled[1], squareOffEnabled: shownSquareOff, pnlGuardEnabled: shownPnlGuard, product: shownProduct, direction: saved.direction, target1Points: saved.target1Points, target2Points: saved.target2Points, target1Rule: shownRules[0], target2Rule: shownRules[1], ...numericValues, cutoff: shownCutoff, enabledSides: shownSides })
       const result = await action('/api/strategy/settings', settings, 'save-settings')
-      if (result) setNote('Saved. Current session rules are unchanged; new backtests use these settings; the saved day-session keeps its original rules until the next trading day.')
+      if (result) {
+        const reloaded = await reloadFromServer()
+        if (!reloaded) setError('Saved, but could not reload settings from server to confirm. Refresh to check.')
+        else if (!sameSettings(reloaded, settings)) setError('Server returned different settings after save. Check engine storage.')
+        else setNote('Saved to server and reloaded. Current session rules stay locked until the next trading day.')
+      }
     } catch (error) { setError(error instanceof Error ? error.message : 'Could not save settings.') }
   }
   const disabled = !!working || !online
@@ -77,6 +112,20 @@ export function StrategySettingsPanel({ saved, effective, active, hasSession = a
   const allocationValid = !shownEnabled[0] || !shownEnabled[1] || Number(shownForm.target1Lots) >= 0 && Number(target2Lots) >= 1 && Number(shownForm.target1Lots) + Number(target2Lots) === Number(shownForm.entryLots)
   const previewSettings = { ...saved, target1Enabled: shownEnabled[0], target2Enabled: shownEnabled[1], target1Rule: shownRules[0], target2Rule: shownRules[1] }
   const effectiveClaim = pnlClaimLimits(effective)
+  const effectiveSquareOff = isSquareOffEnabled(effective)
+  async function toggleSquareOff(checked: boolean) {
+    setError(''); setNote('')
+    setSquareOffEnabled(checked)
+    const result = await action('/api/strategy/protection', {
+      strategy: directionOf(saved),
+      squareOffEnabled: checked,
+    }, 'toggle-square-off')
+    if (result) {
+      const reloaded = await reloadFromServer()
+      if (!reloaded) setError('Updated, but could not reload settings from server to confirm. Refresh to check.')
+      else setNote(isSquareOffEnabled(reloaded) ? `Auto square-off ON (${reloaded.cutoff} IST). Saved on server.` : 'Auto square-off OFF. Saved on server; manual Stop, SL, targets, candle exits and broker MIS auto square-off still apply.')
+    }
+  }
   return <section className="strategy-settings" aria-labelledby="strategy-settings-title">
     <header className="settings-heading"><div><span className="settings-kicker">{strategyName(saved).toUpperCase()} / CONFIGURATION</span><h2 id="strategy-settings-title">Strategy settings</h2><p>Set your entries, target exits and protection in one place.</p></div><span className="settings-status"><LockKeyhole size={13} />Applies next trading day</span></header>
     <form onSubmit={event => { event.preventDefault(); void save() }}>
@@ -109,7 +158,25 @@ export function StrategySettingsPanel({ saved, effective, active, hasSession = a
           <div className="settings-field-grid">
             {numberField('stopLossPoints', 'Reference stop', directionOf(saved) === 'sell' ? 'Points above opening close. 0 disables this stop.' : directionOf(saved) === 'both' ? 'Points beyond opening close (± pts). 0 disables this stop.' : 'Points below opening close. 0 disables this stop.', 'pts')}
             {numberField('exitPercent', directionOf(saved) === 'sell' ? 'Upper candle-close exit' : directionOf(saved) === 'both' ? 'Opposite candle-close exit' : 'Lower candle-close exit', directionOf(saved) === 'sell' ? 'Cover above reference after a completed 1-minute candle.' : directionOf(saved) === 'both' ? 'Exit when a 1-minute candle closes across the channel.' : 'Exit below reference after a completed 1-minute candle.', '%')}
-            <label className="setting-field"><span>Square-off time</span><div className="setting-input"><input type="time" min="09:30" max="15:25" step="60" value={shownCutoff} disabled={disabled} onChange={event => edit({ cutoff: event.target.value })} required /><span>IST</span></div><small>Close remaining positions and stop new entries.</small></label>
+            <div className="setting-field">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                <span>Square-off time</span>
+                <label className="settings-switch" style={{ marginLeft: 0 }}>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    aria-label="Enable automatic Square-off time"
+                    checked={shownSquareOff}
+                    disabled={disabled}
+                    onChange={event => void toggleSquareOff(event.target.checked)}
+                  />
+                  <span className="settings-switch-track" aria-hidden="true" />
+                  <span className="settings-switch-text">{shownSquareOff ? 'On' : 'Off'}</span>
+                </label>
+              </div>
+              <div className="setting-input"><input type="time" min="09:30" max="15:25" step="60" value={shownCutoff} disabled={disabled || !shownSquareOff} onChange={event => edit({ cutoff: event.target.value })} required={shownSquareOff} /><span>IST</span></div>
+              <small>{shownSquareOff ? 'Close remaining positions and stop new entries at this time.' : 'Auto square-off is Off. Positions stay open until manual Stop, SL, targets, candle exits or broker MIS auto square-off.'}</small>
+            </div>
           </div>
         </section>
         <section className="settings-section" aria-labelledby="pnl-claim-settings-title">
@@ -142,12 +209,12 @@ export function StrategySettingsPanel({ saved, effective, active, hasSession = a
       <aside className="settings-overview" aria-label="Configuration preview">
         <div className="settings-summary"><span className="settings-kicker">ORDER ALLOCATION</span><div className="settings-total">{shownForm.entryLots || '—'}<span>lots per leg</span></div><div className="settings-allocation"><div><span>Target 1</span><strong>{shownForm.target1Lots || '—'} <small>lots</small></strong></div><div><span>Target 2</span><strong>{target2Lots || '—'} <small>lots</small></strong></div></div>
           {!allocationValid && <p className="settings-allocation-error" role="status">Target lots must equal entry lots, with at least 1 lot for T2.</p>}
-          <dl className="settings-preview"><div><dt>Broker product</dt><dd>{shownProduct === 'MIS' ? 'Day Trade (MIS)' : 'Carry Forward (NRML)'}</dd></div><div><dt>Enabled legs</dt><dd>{shownSides.length ? shownSides.join(' + ') : 'None selected'}</dd></div><div><dt>T1 trigger</dt><dd>{Number(shownForm.target1Lots) === 0 ? 'Skipped' : targetLabel(previewSettings, 1)}</dd></div><div><dt>T2 trigger</dt><dd>{targetLabel(previewSettings, 2)}</dd></div><div><dt>P&amp;L Claim</dt><dd>{claimSummaryText(shownPnlGuard, Number(shownForm.profitClaimInr || 0), Number(shownForm.lossClaimInr || 0))}</dd></div><div><dt>Square-off</dt><dd>{shownCutoff || '—'} IST</dd></div></dl>
+          <dl className="settings-preview"><div><dt>Broker product</dt><dd>{shownProduct === 'MIS' ? 'Day Trade (MIS)' : 'Carry Forward (NRML)'}</dd></div><div><dt>Enabled legs</dt><dd>{shownSides.length ? shownSides.join(' + ') : 'None selected'}</dd></div><div><dt>T1 trigger</dt><dd>{Number(shownForm.target1Lots) === 0 ? 'Skipped' : targetLabel(previewSettings, 1)}</dd></div><div><dt>T2 trigger</dt><dd>{targetLabel(previewSettings, 2)}</dd></div><div><dt>P&amp;L Claim</dt><dd>{claimSummaryText(shownPnlGuard, Number(shownForm.profitClaimInr || 0), Number(shownForm.lossClaimInr || 0))}</dd></div><div><dt>Square-off</dt><dd>{shownSquareOff ? `${shownCutoff || '—'} IST` : 'Off'}</dd></div></dl>
         </div>
-        <div className="settings-session-note"><LockKeyhole size={15} /><div><strong>{hasSession ? 'Your session keeps its rules' : 'Save now, start when ready'}</strong><p>{hasSession ? 'Saving prepares the next trading day. Today’s reference, positions and targets stay locked.' : 'Saving settings does not start trading. New backtests use your saved configuration.'}</p></div></div>
-        {hasSession && <details className="settings-snapshot"><summary>View current session rules{changed && <span>Different from saved</span>}</summary><dl><div><dt>Broker product</dt><dd>{productFor(effective)}</dd></div><div><dt>Entry</dt><dd>{effective.entryLots} lots</dd></div><div><dt>T1</dt><dd>{effective.target1Lots ? targetLabel(effective, 1) : 'Skipped'}</dd></div><div><dt>T2</dt><dd>{targetLabel(effective, 2)}</dd></div><div><dt>P&amp;L Claim</dt><dd>{claimSummaryText(effectiveClaim.enabled, effectiveClaim.profitClaimInr, effectiveClaim.lossClaimInr)}</dd></div><div><dt>Square-off</dt><dd>{effective.cutoff} IST</dd></div></dl></details>}
+        <div className="settings-session-note"><LockKeyhole size={15} /><div><strong>{hasSession ? 'Your session keeps its rules' : 'Save now, start when ready'}</strong><p>{hasSession ? 'Saving prepares the next trading day. Today’s reference, positions and targets stay locked.' : 'Saving settings does not start trading.'}</p></div></div>
+        {hasSession && <details className="settings-snapshot"><summary>View current session rules{changed && <span>Different from saved</span>}</summary><dl><div><dt>Broker product</dt><dd>{productFor(effective)}</dd></div><div><dt>Entry</dt><dd>{effective.entryLots} lots</dd></div><div><dt>T1</dt><dd>{effective.target1Lots ? targetLabel(effective, 1) : 'Skipped'}</dd></div><div><dt>T2</dt><dd>{targetLabel(effective, 2)}</dd></div><div><dt>P&amp;L Claim</dt><dd>{claimSummaryText(effectiveClaim.enabled, effectiveClaim.profitClaimInr, effectiveClaim.lossClaimInr)}</dd></div><div><dt>Square-off</dt><dd>{effectiveSquareOff ? `${effective.cutoff} IST` : 'Off'}</dd></div></dl></details>}
       </aside></div>
-      <div className="settings-savebar"><div className="settings-save-status">{!online ? <><span>Engine offline</span><small>Reconnect to save settings.</small></> : <><span>{modified ? 'Unsaved changes' : <><Check size={14} />Settings saved</>}</span><small>Applies next trading day · available immediately to new backtests</small></>}</div><div className="settings-save-actions"><button type="button" className="button secondary" disabled={!modified || !!working} onClick={() => { setDirty(false); setTarget2Draft(null); setError(''); setNote('') }}>Discard changes</button><button className="button primary" disabled={disabled || !modified}><Save size={14} />{working === 'save-settings' ? 'Saving…' : 'Save settings'}</button></div>{(error || note) && <p className={error ? 'settings-feedback settings-feedback-error' : 'settings-feedback'} role={error ? 'alert' : 'status'}>{error || note}</p>}</div>
+      <div className="settings-savebar"><div className="settings-save-status">{!online ? <><span>Engine offline</span><small>Reconnect to save settings.</small></> : <><span>{modified ? 'Unsaved changes' : <><Check size={14} />Settings saved</>}</span><small>Applies next trading day</small></>}</div><div className="settings-save-actions"><button type="button" className="button secondary" disabled={!modified || !!working} onClick={() => { setDirty(false); setTarget2Draft(null); setError(''); setNote('') }}>Discard changes</button><button className="button primary" disabled={disabled || !modified}><Save size={14} />{working === 'save-settings' ? 'Saving…' : 'Save settings'}</button></div>{(error || note) && <p className={error ? 'settings-feedback settings-feedback-error' : 'settings-feedback'} role={error ? 'alert' : 'status'}>{error || note}</p>}</div>
     </form>
   </section>
 }
