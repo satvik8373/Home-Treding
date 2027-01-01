@@ -7,7 +7,7 @@ import type { Store } from './store.ts'
 import type { StrategySettings } from '../shared/settings.ts'
 import { Controller, hasExposure } from './controller.ts'
 
-export const DIRECTIONS: StrategyDirection[] = ['buy', 'sell', 'both']
+export const DIRECTIONS: StrategyDirection[] = ['buy', 'sell']
 export const FEED_STALE_MS = 30_000
 const isRunningStatus = (s: TradingSession | null) => !!s && ['armed', 'preparing', 'running', 'stopping'].includes(s.status)
 
@@ -15,14 +15,14 @@ type FeedLike = Pick<MarketFeed, 'status' | 'lastTickAt' | 'connect' | 'close' |
 type StoreLike = Pick<Store, 'session' | 'loadSession' | 'saveSession' | 'broker' | 'saveBroker'> & Partial<Pick<Store, 'get' | 'put' | 'persist' | 'loadSessionSlot'>>
 
 function parseDirection(value: unknown): StrategyDirection | null {
-  return value === 'buy' || value === 'sell' || value === 'both' ? value : null
+  return value === 'buy' || value === 'sell' ? value : null
 }
 
 /**
  * Multi-engine coordinator for a single workspace/broker account.
- * - Paper mode: BUY, SELL, and BOTH run simultaneously with isolated sessions, P&L, logs, trades & order audits.
+ * - Paper mode: BUY and SELL run simultaneously with isolated sessions, P&L, logs, trades & order audits.
  * - Live mode: max ONE Live strategy active/exposed at a time to prevent broker-side position netting conflicts.
- * - Shares ONE broker connection and ONE MarketFeed WebSocket across all 3 slots.
+ * - Shares ONE broker connection and ONE MarketFeed WebSocket across both slots.
  */
 export class MultiEngine {
   readonly slots: Record<StrategyDirection, Controller>
@@ -51,7 +51,8 @@ export class MultiEngine {
         const s = store.get?.<TradingSession>(`session:slot:${dir}`)
         if (s) return s
         const legacy = store.session()
-        return legacy && directionOf(legacy.settings) === dir ? legacy : null
+        if (!legacy || (legacy.settings as { direction?: string } | undefined)?.direction === 'both') return null
+        return directionOf(legacy.settings) === dir ? legacy : null
       },
       loadSession: (account, date, mode, direction = dir) => store.loadSession(account, date, mode, direction),
       saveSession: value => {
@@ -106,10 +107,9 @@ export class MultiEngine {
     this.slots = {
       buy: new Controller(broker, makeSlotRepo('buy'), makeSlotFeed('buy'), now),
       sell: new Controller(broker, makeSlotRepo('sell'), makeSlotFeed('sell'), now),
-      both: new Controller(broker, makeSlotRepo('both'), makeSlotFeed('both'), now),
     }
 
-    // Fan-out auth failure to all 3 controllers cleanly.
+    // Fan-out auth failure to both controllers cleanly.
     broker.onAuthFailure = error => {
       this.closingRealFeed = true
       try { originalOnAuthFailure?.(error) } finally { this.closingRealFeed = false }
@@ -126,7 +126,7 @@ export class MultiEngine {
       this._onChange()
     }
 
-    // Fan-out incoming ticks & status changes to all 3 controllers.
+    // Fan-out incoming ticks & status changes to both controllers.
     feed.onMark = (mark: Mark) => {
       this.lastFeedTickAt = Math.max(this.lastFeedTickAt ?? 0, mark.receivedAt)
       for (const dir of DIRECTIONS) {
@@ -135,7 +135,7 @@ export class MultiEngine {
     }
     feed.onChange = () => {
       const currentStatus = feed.status
-      // Automatically re-subscribe union of all 3 slots' tokens whenever the shared feed reconnects.
+      // Automatically re-subscribe union of both slots' tokens whenever the shared feed reconnects.
       if (currentStatus === 'connected' && this.lastFeedStatus !== 'connected') {
         this.subscribedKey = ''
         syncSubscriptions()
@@ -144,7 +144,7 @@ export class MultiEngine {
       this._onChange()
     }
 
-    // Forward change, snapshot, and broker connection state across ALL 3 slots so
+    // Forward change, snapshot, and broker connection state across both slots so
     // TOTP/OTP verify, restore, reject, retry, expiry, and disconnect are always in sync.
     let syncingConnection = false
     for (const dir of DIRECTIONS) {
@@ -249,6 +249,7 @@ export class MultiEngine {
   }
 
   async start(mode: Mode, direction: StrategyDirection = 'buy'): Promise<void> {
+    if (direction !== 'buy' && direction !== 'sell') throw new Error('Choose the Buy or Sell strategy.')
     if (mode === 'live') {
       const conflict = this.anyLiveActive(direction)
       if (conflict) {
@@ -334,7 +335,6 @@ export class MultiEngine {
       sessions: {
         buy: this.slots.buy.session,
         sell: this.slots.sell.session,
-        both: this.slots.both.session,
       },
     }
   }

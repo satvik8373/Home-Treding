@@ -22,10 +22,10 @@ export const productFor = (settings?: Pick<StrategySettings, 'product'> | null):
 export const DEFAULT_SETTINGS: StrategySettings = {
   breakoutPercent: 0.09, exitPercent: 0.09, entryLots: 4, target1Lots: 2,
   target1Points: 20, target2Points: 40, stopLossPoints: 25, cutoff: '15:10',
+  squareOffEnabled: true, pnlGuardEnabled: false, profitClaimInr: 0, lossClaimInr: 0,
   maxEntriesPerLeg: 0, enabledSides: ['CE', 'PE'], feePerOrderEstimate: 0,
 }
 export const SELL_DEFAULT_SETTINGS: StrategySettings = { ...DEFAULT_SETTINGS, direction: 'sell' }
-export const BOTH_DEFAULT_SETTINGS: StrategySettings = { ...DEFAULT_SETTINGS, direction: 'both' }
 // Sessions saved before rule snapshots existed used 3 lots and a 1+2 split.
 export const LEGACY_SETTINGS: StrategySettings = { ...DEFAULT_SETTINGS, cutoff: '15:10', entryLots: 3, target1Lots: 1, stopLossPoints: 0 }
 
@@ -35,7 +35,7 @@ export function validateSettings(input: unknown): StrategySettings {
   for (const key of ['target1Enabled', 'target2Enabled', 'squareOffEnabled', 'pnlGuardEnabled']) if (body[key] !== undefined && typeof body[key] !== 'boolean') throw new Error(`${key} must be enabled or disabled.`)
   const bothTargets = body.target1Enabled !== false && body.target2Enabled !== false
   if (body.product !== undefined && body.product !== 'MIS' && body.product !== 'NRML') throw new Error('Choose Day Trade (MIS) or Carry Forward (NRML) for NIFTY options.')
-  if (body.direction !== undefined && !['buy', 'sell', 'both'].includes(String(body.direction))) throw new Error('Choose the Buy, Sell, or Both strategy.')
+  if (body.direction !== undefined && !['buy', 'sell'].includes(String(body.direction))) throw new Error('Choose the Buy or Sell strategy.')
   const number = (key: keyof StrategySettings, min: number, max: number, integer = false) => {
     const value = body[key]
     if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max || integer && !Number.isInteger(value)) throw new Error(`${key} must be ${integer ? 'an integer ' : ''}from ${min} to ${max}.`)
@@ -57,31 +57,32 @@ export function validateSettings(input: unknown): StrategySettings {
       if (typeof r.time !== 'string' || !/^\d{2}:\d{2}$/.test(r.time) || r.time < '09:20' || r.time >= String(body.cutoff) || Number(r.time.slice(3)) >= 60) throw new Error(`${key}: IST time must be from 09:20 and before square-off.`)
       return { kind: 'clock', time: r.time }
     }
-    if (!['points', 'percent', 'price', 'minutes'].includes(String(r.kind))) throw new Error(`${key}: unsupported target type.`)
-    const value = r.value, max = r.kind === 'minutes' ? 360 : r.kind === 'percent' ? 1000 : 100000
+    if (!['points', 'percent', 'price', 'minutes', 'nifty_points'].includes(String(r.kind))) throw new Error(`${key}: unsupported target type.`)
+    const value = r.value, max = r.kind === 'minutes' ? 360 : r.kind === 'percent' ? 1000 : r.kind === 'nifty_points' ? 5000 : 100000
     if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > max || r.kind === 'minutes' && !Number.isInteger(value)) throw new Error(`${key}: enter a positive ${r.kind === 'minutes' ? 'whole minute' : 'price/percentage'} value up to ${max}.`)
-    return { kind: r.kind as 'points' | 'percent' | 'price' | 'minutes', value }
+    return { kind: r.kind as 'points' | 'percent' | 'price' | 'minutes' | 'nifty_points', value }
   }
   const target1Rule = rule('target1Rule'), target2Rule = rule('target2Rule')
   const one = target1Rule ?? { kind: 'points', value: target1Points }, two = target2Rule ?? { kind: 'points', value: target2Points }
   if (bothTargets && target1Lots > 0 && one.kind === two.kind && ('time' in one && 'time' in two ? two.time <= one.time : 'value' in one && 'value' in two && two.value <= one.value)) throw new Error('For the same target type, target 2 must be above/later than target 1.')
-  const pnlGuardEnabled = body.pnlGuardEnabled === undefined ? undefined : body.pnlGuardEnabled as boolean
-  const profitClaimInr = body.profitClaimInr === undefined ? undefined : number('profitClaimInr', 0, 10_000_000)
-  const lossClaimInr = body.lossClaimInr === undefined ? undefined : number('lossClaimInr', 0, 10_000_000)
-  if (pnlGuardEnabled === true && !(profitClaimInr && profitClaimInr > 0) && !(lossClaimInr && lossClaimInr > 0)) {
+  const squareOffEnabled = body.squareOffEnabled === undefined ? true : body.squareOffEnabled as boolean
+  const pnlGuardEnabled = body.pnlGuardEnabled === undefined ? false : body.pnlGuardEnabled as boolean
+  const profitClaimInr = body.profitClaimInr === undefined ? 0 : number('profitClaimInr', 0, 10_000_000)
+  const lossClaimInr = body.lossClaimInr === undefined ? 0 : number('lossClaimInr', 0, 10_000_000)
+  if (pnlGuardEnabled === true && !(profitClaimInr > 0) && !(lossClaimInr > 0)) {
     throw new Error('Enter a Profit Claim or Loss Claim amount above 0 when P&L Claim protection is enabled.')
   }
   return {
     ...(body.target1Enabled !== undefined ? { target1Enabled: body.target1Enabled as boolean } : {}),
     ...(body.target2Enabled !== undefined ? { target2Enabled: body.target2Enabled as boolean } : {}),
-    ...(body.squareOffEnabled !== undefined ? { squareOffEnabled: body.squareOffEnabled as boolean } : {}),
+    squareOffEnabled,
     ...(body.product !== undefined ? { product: body.product as BrokerProduct } : {}),
-    ...(body.direction === 'sell' ? { direction: 'sell' as const } : body.direction === 'both' ? { direction: 'both' as const } : {}),
+    ...(body.direction === 'sell' ? { direction: 'sell' as const } : {}),
     ...(target1Rule ? { target1Rule } : {}),
     ...(target2Rule ? { target2Rule } : {}),
-    ...(pnlGuardEnabled !== undefined ? { pnlGuardEnabled } : {}),
-    ...(profitClaimInr !== undefined ? { profitClaimInr } : {}),
-    ...(lossClaimInr !== undefined ? { lossClaimInr } : {}),
+    pnlGuardEnabled,
+    profitClaimInr,
+    lossClaimInr,
     breakoutPercent: number('breakoutPercent', 0.01, 10),
     exitPercent: number('exitPercent', 0.01, 10),
     entryLots,

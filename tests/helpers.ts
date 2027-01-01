@@ -53,6 +53,7 @@ export class FakeBroker implements TradingBroker {
     return [...this.holdings].map(([symbol, quantity]) => ({ symbol, quantity, exchange: 'NFO', product: 'MIS' }))
   }
   async quotes(): Promise<Mark[]> { return [] }
+  spotQuote?: () => Promise<Mark | null>
   async place(intent: OrderIntent) {
     this.beforePlace?.()
     this.submitted.push(structuredClone(intent))

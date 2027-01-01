@@ -151,10 +151,10 @@ test('paper cash math reconciles premiums, realized/open P&L and explicit estima
   assert.equal(sessionMoney(session, marks, f.now())!.grossRealized, null)
 })
 
-test('Both mode marks long and short legs using each position direction', async () => {
+test('sessionMoney marks long and short legs using each position direction', async () => {
   const f = await fixture(); await f.start('paper')
   const session = f.controller.session!
-  session.settings = { ...DEFAULT_SETTINGS, direction: 'both' }
+  session.settings = { ...DEFAULT_SETTINGS, direction: 'buy' }
   const long = session.legs.CE!, short = session.legs.PE!
   long.position = { direction: 'buy', average: 100, quantity: 5, entryQuantity: 5, target1Remaining: 0 }
   short.position = { direction: 'sell', average: 100, quantity: 10, entryQuantity: 10, target1Remaining: 0 }

@@ -20,7 +20,6 @@ interface StrategyTopBarProps {
 const DIRECTIONS: { key: StrategyDirection; label: string; desc: string }[] = [
   { key: 'buy', label: '009 BUY', desc: 'Breakout Buy' },
   { key: 'sell', label: '009 SELL', desc: 'Option Sell' },
-  { key: 'both', label: '009 BOTH', desc: 'Dual Buy & Sell' },
 ]
 
 function slotBadge(s?: TradingSession | null): { label: string; isLive: boolean; isErr: boolean } | null {

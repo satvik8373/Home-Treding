@@ -41,7 +41,9 @@ export function tradesReport(session: TradingSession | null, exportedAt = Date.n
     const candidate = session?.legs[trade.side]
     const leg = candidate?.contract.symbol === trade.symbol ? candidate : undefined
     realized = rounded(realized + (trade.pnl ?? 0)); estimated = rounded(estimated + settings.feePerOrderEstimate)
-    const posDir: 'buy' | 'sell' = directionOf(settings) === 'sell' ? 'sell' : directionOf(settings) === 'both' ? (cycle?.transaction === 'SELL' ? 'sell' : 'buy') : 'buy'
+    const rawDir = (settings as { direction?: string } | undefined)?.direction
+
+    const posDir: 'buy' | 'sell' = rawDir === 'sell' ? 'sell' : rawDir === 'both' ? (cycle?.transaction === 'SELL' ? 'sell' : 'buy') : 'buy'
     rows.push({ ...istFields(trade.at), timezone: 'Asia/Kolkata (UTC+05:30)', strategy: strategyName(settings), strategy_direction: directionOf(settings), timestamp_basis: trade.mode === 'paper' ? 'Paper simulation timestamp' : 'Engine fill-confirmation timestamp; exchange fill time not captured',
       session_date: session?.date, mode: trade.mode, broker_product: productFor(settings), side: trade.side, symbol: trade.symbol, transaction: trade.transaction,
       quantity_units: trade.quantity, lot_size_units: leg?.contract.lotSize, lots: leg ? trade.quantity / leg.contract.lotSize : null,

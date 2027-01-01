@@ -37,7 +37,7 @@ import { clock } from './lib/format'
 import { TransparencyPanel } from './components/TransparencyPanel'
 import { AnalyticsPanel } from './components/AnalyticsPanel'
 import { InsightsPanel } from './components/InsightsPanel'
-import { DEFAULT_SETTINGS, SELL_DEFAULT_SETTINGS, BOTH_DEFAULT_SETTINGS, settingsFor } from '../shared/settings'
+import { DEFAULT_SETTINGS, SELL_DEFAULT_SETTINGS, settingsFor } from '../shared/settings'
 import { useDashboard } from './hooks/useDashboard'
 import { useDeployment } from './lib/deployment'
 import { WorkspaceSidebar } from './components/WorkspaceSidebar'
@@ -165,11 +165,11 @@ export default function App() {
       : engineSession && directionOf(engineSession.settings) === chosenDirection
         ? engineSession
         : undefined
-  const activeCount = (['buy', 'sell', 'both'] as StrategyDirection[]).filter(dir => {
+  const activeCount = (['buy', 'sell'] as StrategyDirection[]).filter(dir => {
     const s = data?.sessions?.[dir] ?? (engineSession && directionOf(engineSession.settings) === dir ? engineSession : null)
     return !!s && (['armed', 'preparing', 'running', 'stopping'].includes(s.status) || !!s.pending || Object.values(s.legs).some(l => !!l?.position))
   }).length
-  const liveStrategyLabel = (['buy', 'sell', 'both'] as StrategyDirection[]).find(dir => {
+  const liveStrategyLabel = (['buy', 'sell'] as StrategyDirection[]).find(dir => {
     const s = data?.sessions?.[dir] ?? (engineSession && directionOf(engineSession.settings) === dir ? engineSession : null)
     return !!s && s.mode === 'live' && (['armed', 'preparing', 'running', 'stopping'].includes(s.status) || !!s.pending || Object.values(s.legs).some(l => !!l?.position))
   }) ?? null
@@ -183,9 +183,7 @@ export default function App() {
     data?.strategyProfiles?.[chosenDirection] ??
     (chosenDirection === 'sell'
       ? SELL_DEFAULT_SETTINGS
-      : chosenDirection === 'both'
-        ? BOTH_DEFAULT_SETTINGS
-        : data?.savedSettings ?? DEFAULT_SETTINGS)
+      : data?.savedSettings ?? DEFAULT_SETTINGS)
   const running = !!session && ['armed', 'preparing', 'running', 'stopping'].includes(session.status)
   const sides: Side[] = ['CE', 'PE']
   const positions = sides.filter((side) => !!session?.legs[side]?.position)
@@ -473,7 +471,7 @@ export default function App() {
               onRules={() => setRulesDialog(true)}
             />
 
-            {/* Combined Multi-Strategy Total P&L (shown when 2+ strategies are started) */}
+            {/* Combined P&L (shown ONLY when both BUY and SELL engines are ON today) */}
             <MultiStrategySummary
               totals={multiTotals}
               selectedDirection={chosenDirection}
@@ -529,6 +527,7 @@ export default function App() {
                     online={online}
                     working={working}
                     feedStale={feedStale}
+                    spotRefClose={session?.spotReference?.close ?? null}
                     action={action}
                   />
                 ))}

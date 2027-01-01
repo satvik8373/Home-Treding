@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { positionPnl, referenceStop, directionOf } from '../../shared/strategy'
-import { targetPrice, targetLabel } from '../../shared/targets'
+import { targetPrice, targetLabel, targetRule, niftyTargetLevel } from '../../shared/targets'
 import { ArrowDownLeft, ArrowUpRight } from 'lucide-react'
 import type { Leg, Mark, Side, TradingSession } from '../../shared/model'
 import { freshMark } from '../../shared/market'
@@ -29,6 +29,7 @@ export function LegCard({
   online = false,
   working = '',
   feedStale = false,
+  spotRefClose = null,
   action,
 }: {
   side: Side
@@ -40,12 +41,12 @@ export function LegCard({
   online?: boolean
   working?: string
   feedStale?: boolean
+  spotRefClose?: number | null
   action?: ReturnType<typeof useDashboard>['action']
 }) {
   const fresh = freshMark(mark, now)
   const position = leg?.position
   const short = directionOf(settings) === 'sell'
-  const isBoth = directionOf(settings) === 'both'
   const posDir = position?.direction
 
   const [t1Draft, setT1Draft] = useState('')
@@ -57,6 +58,10 @@ export function LegCard({
     const manualOverride = target === 1 ? leg?.manualOverride?.target1 : leg?.manualOverride?.target2
     if (manualOverride != null && Number.isFinite(manualOverride) && manualOverride > 0) {
       return `${price(manualOverride)} (manual)`
+    }
+    if (targetRule(settings, target).kind === 'nifty_points') {
+      const nt = niftyTargetLevel(settings, target, side, spotRefClose, posDir)
+      return nt ? `NIFTY ${price(nt.level)}` : targetLabel(settings, target)
     }
     const level = targetPrice(settings, target, position.average, posDir)
     return level != null ? price(level) : targetLabel(settings, target)
@@ -161,11 +166,11 @@ export function LegCard({
           <dd>{price(leg?.reference.close)}</dd>
         </div>
         <div>
-          <dt>{isBoth ? 'Upper (+)' : short ? 'Upper exit' : 'Breakout'}</dt>
+          <dt>{short ? 'Upper exit' : 'Breakout'}</dt>
           <dd>{price(leg?.upper)}</dd>
         </div>
         <div>
-          <dt>{isBoth ? 'Lower (−)' : short ? 'Breakout' : 'Lower exit'}</dt>
+          <dt>{short ? 'Breakout' : 'Lower exit'}</dt>
           <dd>{price(leg?.lower)}</dd>
         </div>
         <div>

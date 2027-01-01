@@ -1,5 +1,5 @@
 import { directionOf, signFor, isBeyondEntry, entryTransaction, exitTransaction, referenceStop } from '../shared/strategy.ts'
-import { targetPrice, targetDeadline, targetEnabled } from '../shared/targets.ts'
+import { targetPrice, targetDeadline, targetEnabled, targetRule, niftyTargetLevel } from '../shared/targets.ts'
 import type { Candle, Fill, Leg, OrderIntent, Reason, TradingSession } from '../shared/model.ts'
 import { RULES } from '../shared/model.ts'
 import { ONE_MINUTE, istDate, istTime } from './time.ts'
@@ -32,11 +32,7 @@ export function observeReentry(leg: Leg, candle: Candle, now: number, settings: 
   const afterMissedFirst = leg.entries === 0 && leg.firstSignalConsumed === true && candle.end > leg.lastCandleEnd
   if (!leg.position && (afterExit || afterMissedFirst) && validCandle(candle) && candle.end <= now) {
     const dir = directionOf(settings)
-    if (dir === 'both') {
-      if (candle.close < leg.upper && candle.close > leg.lower) leg.reentryReady = true
-    } else {
-      if (signFor(settings) * (candle.close - (dir === 'sell' ? leg.lower : leg.upper)) < 0) leg.reentryReady = true
-    }
+    if (signFor(settings) * (candle.close - (dir === 'sell' ? leg.lower : leg.upper)) < 0) leg.reentryReady = true
   }
 }
 
@@ -53,39 +49,41 @@ export function candleSignal(leg: Leg, candle: Candle, now: number, day: string,
   // Old candles can explain history but may never place a late BUY or SELL.
   if (!leg.position && settings.enabledSides.includes(leg.contract.side) && (!settings.maxEntriesPerLeg || leg.entries < settings.maxEntriesPerLeg)
     && now - candle.end <= 90_000) {
-    if (dir === 'both') {
-      const isFirst = leg.entries === 0 && !leg.firstSignalConsumed
-      const ready = isFirst || leg.reentryReady === true
-      if (ready) {
-        if (candle.close >= leg.upper) {
-          leg.pendingDirection = 'buy'
-          return 'BREAKOUT'
-        }
-        if (candle.close <= leg.lower) {
-          leg.pendingDirection = 'sell'
-          return 'BREAKOUT'
-        }
-      }
-    } else {
-      if (leg.entries === 0 && !leg.firstSignalConsumed ? isBeyondEntry(candle.close, leg, settings, true) : leg.reentryReady === true && isBeyondEntry(candle.close, leg, settings)) {
-        leg.pendingDirection = dir === 'sell' ? 'sell' : 'buy'
-        return 'BREAKOUT'
-      }
+    if (leg.entries === 0 && !leg.firstSignalConsumed ? isBeyondEntry(candle.close, leg, settings, true) : leg.reentryReady === true && isBeyondEntry(candle.close, leg, settings)) {
+      leg.pendingDirection = dir === 'sell' ? 'sell' : 'buy'
+      return 'BREAKOUT'
     }
   }
   return null
 }
 
-export function targetSignal(leg: Leg, price: number, settings: StrategySettings = DEFAULT_SETTINGS, now = Date.now()): 'TARGET_1' | 'TARGET_2' | null {
-  if (!leg.position || !Number.isFinite(price) || price <= 0) return null
+export function targetSignal(
+  leg: Leg,
+  price: number,
+  settings: StrategySettings = DEFAULT_SETTINGS,
+  now = Date.now(),
+  spotPrice?: number | null,
+  spotRefClose?: number | null,
+): 'TARGET_1' | 'TARGET_2' | null {
+  if (!leg.position) return null
   const posDir = leg.position.direction ?? (directionOf(settings) === 'sell' ? 'sell' : 'buy')
   const sign = posDir === 'sell' ? -1 : 1
   const target: 1 | 2 = (targetEnabled(settings, 1) || leg.manualOverride?.target1 != null) && leg.position.target1Remaining > 0 ? 1 : 2
   const manualOverride = target === 1 ? leg.manualOverride?.target1 : leg.manualOverride?.target2
-  const level = manualOverride != null && Number.isFinite(manualOverride) && manualOverride > 0
-    ? money(manualOverride)
-    : targetPrice(settings, target, leg.position.average, posDir)
-  const deadline = manualOverride != null ? null : targetDeadline(settings, target, leg.position.entryAt, istDate(now))
+  if (manualOverride != null && Number.isFinite(manualOverride) && manualOverride > 0) {
+    if (!Number.isFinite(price) || price <= 0) return null
+    return sign * (price - money(manualOverride)) >= 0 ? (target === 1 ? 'TARGET_1' : 'TARGET_2') : null
+  }
+  const activeRule = targetRule(settings, target)
+  if (activeRule.kind === 'nifty_points') {
+    if (spotPrice == null || !Number.isFinite(spotPrice) || spotPrice <= 0) return null
+    const nt = niftyTargetLevel(settings, target, leg.contract.side, spotRefClose, posDir)
+    if (!nt) return null
+    return (nt.bullish ? spotPrice >= nt.level : spotPrice <= nt.level) ? (target === 1 ? 'TARGET_1' : 'TARGET_2') : null
+  }
+  if (!Number.isFinite(price) || price <= 0) return null
+  const level = targetPrice(settings, target, leg.position.average, posDir)
+  const deadline = targetDeadline(settings, target, leg.position.entryAt, istDate(now))
   if (level != null ? sign * (price - level) >= 0 : deadline != null && now >= deadline) return target === 1 ? 'TARGET_1' : 'TARGET_2'
   return null
 }
@@ -102,8 +100,15 @@ export function stopLossSignal(leg: Leg, price: number, settings: StrategySettin
     && sign * (price - referenceStop(leg.reference.close, settings, posDir)) <= 0 ? 'STOP_LOSS' : null
 }
 
-export function priceExitSignal(leg: Leg, price: number, settings: StrategySettings = DEFAULT_SETTINGS, now = Date.now()): 'STOP_LOSS' | 'TARGET_1' | 'TARGET_2' | null {
-  return stopLossSignal(leg, price, settings) ?? targetSignal(leg, price, settings, now)
+export function priceExitSignal(
+  leg: Leg,
+  price: number,
+  settings: StrategySettings = DEFAULT_SETTINGS,
+  now = Date.now(),
+  spotPrice?: number | null,
+  spotRefClose?: number | null,
+): 'STOP_LOSS' | 'TARGET_1' | 'TARGET_2' | null {
+  return stopLossSignal(leg, price, settings) ?? targetSignal(leg, price, settings, now, spotPrice, spotRefClose)
 }
 
 export function orderQuantity(leg: Leg, reason: Reason, settings: StrategySettings = DEFAULT_SETTINGS): number {
@@ -120,7 +125,7 @@ export function applyFill(session: TradingSession, intent: OrderIntent, fill: Fi
   let pnl: number | null = null
   const settings = settingsFor(session), entering = isEntryReason(intent.reason)
   const dir = directionOf(settings)
-  const allowAnyTx = intent.reason === 'MANUAL_ENTRY' || intent.reason === 'MANUAL_EXIT' || intent.reason === 'MANUAL_SWITCH' || dir === 'both'
+  const allowAnyTx = intent.reason === 'MANUAL_ENTRY' || intent.reason === 'MANUAL_EXIT' || intent.reason === 'MANUAL_SWITCH'
   const expectedTx = entering
     ? (allowAnyTx ? intent.transaction : entryTransaction(settings))
     : (allowAnyTx ? (leg.position?.direction === 'sell' ? 'BUY' : 'SELL') : exitTransaction(settings))

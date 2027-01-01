@@ -20,6 +20,7 @@ export interface TradingBroker {
   contracts(day: string, spot: number, urgent?: boolean): Promise<[Contract, Contract]>
   positions(): Promise<PositionRow[]>
   quotes(contracts: Contract[]): Promise<Mark[]>
+  spotQuote?(): Promise<Mark | null>
   place(intent: OrderIntent): Promise<string>
   order(intent: OrderIntent): Promise<Fill | null>
   findOrder(intent: OrderIntent): Promise<string | null>
@@ -176,6 +177,14 @@ export class MStock implements TradingBroker {
       const price = typeof row?.last_price === 'number' || typeof row?.last_price === 'string' && row.last_price.trim() !== '' ? Number(row.last_price) : NaN
       return Number.isFinite(price) && price > 0 ? [{ token: c.token, price, receivedAt: Date.now(), source: 'rest' as const }] : []
     })
+  }
+  async spotQuote(): Promise<Mark | null> {
+    const params = new URLSearchParams({ i: 'NSE:NIFTY 50' })
+    const raw = await this.request(`/instruments/quote/ltp?${params}`, 'GET', undefined, true, false, 5000)
+    const data = record(raw)
+    const row = record(data['NSE:NIFTY 50'])
+    const price = typeof row.last_price === 'number' || typeof row.last_price === 'string' && row.last_price.trim() !== '' ? Number(row.last_price) : NaN
+    return Number.isFinite(price) && price > 0 ? { token: INDEX_TOKEN, price, receivedAt: Date.now(), source: 'rest' as const } : null
   }
   async place(intent: OrderIntent): Promise<string> {
     const data = record(await this.request('/orders/regular', 'POST', { tradingsymbol: intent.symbol,

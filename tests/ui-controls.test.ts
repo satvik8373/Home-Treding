@@ -8,6 +8,7 @@ import { LegCard } from '../src/components/LegCard'
 import { OrdersPanel } from '../src/components/OrdersPanel'
 import { TradesPanel } from '../src/components/TradesPanel'
 import { MultiStrategySummary, computeMultiStrategyTotals } from '../src/components/MultiStrategySummary'
+import { StrategyTopBar } from '../src/components/StrategyTopBar'
 import { DEFAULT_SETTINGS, SELL_DEFAULT_SETTINGS } from '../shared/settings'
 import type { TradingSession, OrderAudit, Trade } from '../shared/model'
 
@@ -115,45 +116,90 @@ test('hero removes inline logs while bottom HomeLogsPanel shows all engine activ
   assert.match(peHtml, /Target 2/)
 })
 
-test('MultiStrategySummary combines BUY, SELL, and BOTH P&L and hides when fewer than 2 strategies started', () => {
+test('Combined P&L (BUY + SELL) shows only when both are ON today, resets on new day, and deducts estimated fees', () => {
   const mkLeg = (token: string, realized: number, direction: 'buy' | 'sell', avg: number, qty: number) => ({
     contract: { token, symbol: `NIFTY-${token}`, expiry: '2026-11-19', strike: 25000, lotSize: 65, side: 'CE' as const },
     reference: { start: now - 60_000, end: now, open: 100, high: 105, low: 95, close: 100 },
     upper: 100.09, lower: 99.91, realized, entries: 1, lastCandleEnd: now, exitReason: null,
     position: qty ? { entryAt: now - 1000, average: avg, quantity: qty, entryQuantity: qty, target1Remaining: 0, direction } : null,
   })
+  const mkTrade = (id: string, mode: 'paper' | 'live' = 'paper'): Trade => ({
+    id, at: now, side: 'CE', symbol: 'NIFTY-101', transaction: 'BUY', quantity: 100, price: 100, reason: 'BREAKOUT', orderId: id, mode, pnl: null,
+  })
   const buySession: TradingSession = {
-    ...session('running'), id: 'b1', mode: 'paper', pnlVerified: true, settings: DEFAULT_SETTINGS,
+    ...session('running'), id: 'b1', mode: 'paper', pnlVerified: true,
+    settings: { ...DEFAULT_SETTINGS, feePerOrderEstimate: 20 },
+    trades: [mkTrade('t1', 'paper'), mkTrade('t2', 'paper')],
     legs: { CE: mkLeg('101', 500, 'buy', 100, 100) },
   }
   const sellSession: TradingSession = {
-    ...session('running'), id: 's1', mode: 'live', pnlVerified: true, settings: SELL_DEFAULT_SETTINGS,
+    ...session('running'), id: 's1', mode: 'live', pnlVerified: true,
+    settings: { ...SELL_DEFAULT_SETTINGS, feePerOrderEstimate: 10 },
+    trades: [mkTrade('t3', 'live')],
     legs: { CE: mkLeg('102', -200, 'sell', 150, 50) },
   }
-  const singleTotals = computeMultiStrategyTotals({ buy: buySession }, { '101': { token: '101', price: 110, receivedAt: now, source: 'websocket' } }, now)
-  assert.equal(renderToStaticMarkup(createElement(MultiStrategySummary, { totals: singleTotals, selectedDirection: 'buy' })), '')
-
   const marks = {
     '101': { token: '101', price: 110, receivedAt: now, source: 'websocket' as const }, // buy open: +1000
     '102': { token: '102', price: 140, receivedAt: now, source: 'websocket' as const }, // sell open: +500
   }
+
+  // Only BUY ON -> hidden
+  const onlyBuy = computeMultiStrategyTotals({ buy: buySession }, marks, now)
+  assert.equal(onlyBuy.bothActive, false)
+  assert.equal(renderToStaticMarkup(createElement(MultiStrategySummary, { totals: onlyBuy, selectedDirection: 'buy' })), '')
+
+  // Only SELL ON -> hidden
+  const onlySell = computeMultiStrategyTotals({ sell: sellSession }, marks, now)
+  assert.equal(onlySell.bothActive, false)
+  assert.equal(renderToStaticMarkup(createElement(MultiStrategySummary, { totals: onlySell, selectedDirection: 'sell' })), '')
+
+  // BUY running + SELL stopped -> hidden
+  const oneStopped = computeMultiStrategyTotals({ buy: buySession, sell: { ...sellSession, status: 'stopped', legs: {} } }, marks, now)
+  assert.equal(oneStopped.bothActive, false)
+  assert.equal(renderToStaticMarkup(createElement(MultiStrategySummary, { totals: oneStopped, selectedDirection: 'buy' })), '')
+
+  // Both ON today -> shown with realized (300) + open (1500) - est. fees (20*2 + 10*1 = 50) = 1750
   const totals = computeMultiStrategyTotals({ buy: buySession, sell: sellSession }, marks, now)
+  assert.equal(totals.bothActive, true)
   assert.equal(totals.activeCount, 2)
   assert.equal(totals.realized, 300)
   assert.equal(totals.openPnl, 1500)
-  assert.equal(totals.total, 1800)
+  assert.equal(totals.estimatedFees, 50)
+  assert.equal(totals.total, 1750)
   assert.equal(totals.incomplete, false)
   const html = renderToStaticMarkup(createElement(MultiStrategySummary, { totals, selectedDirection: 'buy' }))
-  assert.match(html, /Combined multi-strategy P&amp;L/)
-  assert.match(html, /1,800\.00/)
-  assert.match(html, /2 active · 2 started/)
+  assert.match(html, /Combined P&amp;L \(BUY \+ SELL\)/)
+  assert.match(html, /1,750\.00/)
+  assert.match(html, /50\.00/)
   assert.match(html, /009 BUY/)
   assert.match(html, /009 SELL/)
+  assert.doesNotMatch(html, /BOTH/)
+
+  // New day (next IST morning) excludes yesterday's sessions completely; fresh starts begin at ₹0.00.
+  const nextDayNow = now + 86_400_000
+  const staleYesterday = computeMultiStrategyTotals({ buy: buySession, sell: sellSession }, marks, nextDayNow)
+  assert.equal(staleYesterday.bothActive, false)
+  assert.equal(staleYesterday.items.length, 0)
+  assert.equal(renderToStaticMarkup(createElement(MultiStrategySummary, { totals: staleYesterday, selectedDirection: 'buy' })), '')
+
+  const freshToday = computeMultiStrategyTotals({
+    buy: { ...session('armed'), id: 'b2', date: '2026-11-14', pnlVerified: true, settings: DEFAULT_SETTINGS },
+    sell: { ...session('armed'), id: 's2', date: '2026-11-14', pnlVerified: true, settings: SELL_DEFAULT_SETTINGS },
+  }, {}, nextDayNow)
+  assert.equal(freshToday.bothActive, true)
+  assert.equal(freshToday.total, 0)
+  assert.match(renderToStaticMarkup(createElement(MultiStrategySummary, { totals: freshToday, selectedDirection: 'buy' })), /0\.00/)
 
   // Missing fresh mark keeps combined total honestly unknown rather than omitting a leg.
   const stale = computeMultiStrategyTotals({ buy: buySession, sell: sellSession }, { '101': marks['101'] }, now)
   assert.equal(stale.total, null)
   assert.equal(stale.incomplete, true)
   const staleHtml = renderToStaticMarkup(createElement(MultiStrategySummary, { totals: stale, selectedDirection: 'buy' }))
-  assert.match(staleHtml, /waits until every open strategy has a fresh market price/)
+  assert.match(staleHtml, /waits until both open strategies have a fresh market price/)
+
+  // StrategyTopBar only renders BUY and SELL pills, never BOTH.
+  const barHtml = renderToStaticMarkup(createElement(StrategyTopBar, { settings: DEFAULT_SETTINGS, locked: false, working: '' }))
+  assert.match(barHtml, /009 BUY/)
+  assert.match(barHtml, /009 SELL/)
+  assert.doesNotMatch(barHtml, /009 BOTH/)
 })

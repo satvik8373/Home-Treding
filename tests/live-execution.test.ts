@@ -198,9 +198,9 @@ test('evaluateCandles rejects timestamp-shifted fallback bars that disagree with
   assert.equal(f.controller.session!.legs.CE!.position!.quantity, 195, 'shifted candle feed must not trigger false LOWER_CLOSE early exit')
 
   // Short-leg targets compute below entry when position direction is passed explicitly.
-  const both = { ...DEFAULT_SETTINGS, direction: 'both' as const }
-  assert.equal(targetPrice(both, 1, 100, 'sell'), 80)
-  assert.equal(targetPrice(both, 2, 100, 'sell'), 60)
+  const sell = { ...DEFAULT_SETTINGS, direction: 'sell' as const }
+  assert.equal(targetPrice(sell, 1, 100, 'sell'), 80)
+  assert.equal(targetPrice(sell, 2, 100, 'sell'), 60)
 })
 
 test('proxy fetcher keeps connections warm with keep-alive across repeated requests', async t => {

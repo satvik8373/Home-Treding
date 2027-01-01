@@ -293,8 +293,8 @@ export class StrategyInsights {
       }
     }
 
-    const computeBreakdown = (dir: 'buy' | 'sell' | 'both') => {
-      const subset = sessions.filter(s => directionOf(s.settings) === dir)
+    const computeBreakdown = (dir: 'buy' | 'sell') => {
+      const subset = sessions.filter(s => (s.settings as { direction?: string } | undefined)?.direction !== 'both' && directionOf(s.settings) === dir)
       const subClosed = subset.flatMap(s => summarize(s).realizedGross == null ? [] : cycles(s))
       const subWins = subClosed.filter(c => c.pnl > 0)
       const subLosses = subClosed.filter(c => c.pnl < 0)
@@ -335,7 +335,6 @@ export class StrategyInsights {
       byStrategy: {
         buy: computeBreakdown('buy'),
         sell: computeBreakdown('sell'),
-        both: computeBreakdown('both'),
       },
       dailySuggestions,
       historySuggestions,

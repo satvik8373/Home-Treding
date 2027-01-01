@@ -144,6 +144,7 @@ export interface TradingSession {
   message: string;
   atm: number | null;
   expiry: string | null;
+  spotReference?: Candle | null;
   legs: Partial<Record<Side, Leg>>;
   pending: OrderIntent | null;
   pnlVerified: boolean;
@@ -179,13 +180,13 @@ export interface BrokerStatus {
 export interface AppState {
   persistence?: { firestore: 'unconfigured' | 'pending' | 'synced' | 'unavailable'; lastSyncedAt: number | null; historyFirestore?: 'unconfigured' | 'pending' | 'synced' | 'unavailable'; historyLastSyncedAt?: number | null };
   runtime?: { kind: 'hosted-paper'; liveExecution: false; reason: string };
-  strategyProfiles?: { buy: StrategySettings; sell: StrategySettings; both?: StrategySettings };
+  strategyProfiles?: { buy: StrategySettings; sell: StrategySettings };
   savedSettings?: StrategySettings;
   csrf: string;
   serverTime: number;
   broker: BrokerStatus;
   session: TradingSession | null;
-  sessions?: Partial<Record<'buy' | 'sell' | 'both', TradingSession | null>>;
+  sessions?: Partial<Record<'buy' | 'sell', TradingSession | null>>;
   feedStale?: boolean;
   marks: Record<string, Mark>;
   busy: boolean;

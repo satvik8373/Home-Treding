@@ -14,7 +14,7 @@ import { StrategyInsights } from '../server/insights.ts'
 import { readDiskHealth } from '../server/diskHealth.ts'
 import { confirmManualAction } from '../src/components/LegCard.tsx'
 import { ENGINE_VERSION } from '../shared/version.ts'
-import { DEFAULT_SETTINGS, BOTH_DEFAULT_SETTINGS, SELL_DEFAULT_SETTINGS } from '../shared/settings.ts'
+import { DEFAULT_SETTINGS, SELL_DEFAULT_SETTINGS } from '../shared/settings.ts'
 import type { TradingSession } from '../shared/model.ts'
 
 async function setup() {
@@ -31,30 +31,28 @@ async function setup() {
   return { dir, store, broker, feed, multi, cleanup: () => { store.close(); rmSync(dir, { recursive: true, force: true }) } }
 }
 
-test('Paper mode runs BUY, SELL, and BOTH simultaneously in isolated slots', async () => {
+test('Paper mode runs BUY and SELL simultaneously in isolated slots and rejects BOTH', async () => {
   const s = await setup()
   try {
     await s.multi.start('paper', 'buy')
     await s.multi.start('paper', 'sell')
-    await s.multi.start('paper', 'both')
+    await assert.rejects(() => s.multi.start('paper', 'both' as 'buy'), /Buy or Sell/i)
     const snap = s.multi.snapshot('csrf')
     assert.equal(snap.sessions?.buy?.status, 'armed')
     assert.equal(snap.sessions?.sell?.status, 'armed')
-    assert.equal(snap.sessions?.both?.status, 'armed')
+    assert.equal('both' in (snap.sessions ?? {}), false)
+    assert.equal('both' in (snap.strategyProfiles ?? {}), false)
     assert.notEqual(snap.sessions?.buy?.id, snap.sessions?.sell?.id)
-    assert.notEqual(snap.sessions?.sell?.id, snap.sessions?.both?.id)
     assert.equal(s.broker.submitted.length, 0)
 
-    // Stopping one slot leaves the other two running.
+    // Stopping one slot leaves the other running.
     await s.multi.stop('sell')
     assert.equal(s.multi.sessionFor('buy')?.status, 'armed')
     assert.ok(['stopping', 'stopped'].includes(s.multi.sessionFor('sell')?.status ?? ''))
-    assert.equal(s.multi.sessionFor('both')?.status, 'armed')
 
     // Stop all closes all remaining active slots.
     await s.multi.stop('all')
     assert.ok(['stopping', 'stopped'].includes(s.multi.sessionFor('buy')?.status ?? ''))
-    assert.ok(['stopping', 'stopped'].includes(s.multi.sessionFor('both')?.status ?? ''))
   } finally {
     s.cleanup()
   }
@@ -65,7 +63,7 @@ test('Live mode allows only one active strategy at a time to prevent broker posi
   try {
     await s.multi.start('live', 'buy')
     await assert.rejects(() => s.multi.start('live', 'sell'), /Only one Live|already active/i)
-    // Paper strategies can still run alongside the single Live strategy!
+    // Paper strategy can still run alongside the single Live strategy!
     await s.multi.start('paper', 'sell')
     assert.equal(s.multi.sessionFor('buy')?.mode, 'live')
     assert.equal(s.multi.sessionFor('sell')?.mode, 'paper')
@@ -75,23 +73,40 @@ test('Live mode allows only one active strategy at a time to prevent broker posi
   }
 })
 
-test('Store persists separate direction slots and HTTP routes target each slot cleanly', async () => {
+test('Store persists BUY and SELL slots and HTTP routes reject BOTH cleanly', async () => {
   const s = await setup()
   const app = createApp(s.multi.primary, process.cwd(), 4310, s.store, undefined, undefined, { multiEngine: s.multi })
   const server = createServer(app)
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   try {
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-    const st = await (await fetch(`${base}/api/state`)).json() as { csrf: string }
+    const st = await (await fetch(`${base}/api/state`)).json() as { csrf: string; strategyProfiles: Record<string, unknown>; sessions: Record<string, unknown> }
+    assert.equal('both' in st.strategyProfiles, false)
+    assert.equal('both' in st.sessions, false)
+
     const headers = { 'content-type': 'application/json', 'x-009-csrf': st.csrf }
-    for (const strategy of ['buy', 'sell', 'both']) {
+    for (const strategy of ['buy', 'sell']) {
       const r = await fetch(`${base}/api/strategy/start`, { method: 'POST', headers, body: JSON.stringify({ mode: 'paper', strategy }) })
       assert.equal(r.status, 202)
     }
+    const rejectBothStart = await fetch(`${base}/api/strategy/start`, { method: 'POST', headers, body: JSON.stringify({ mode: 'paper', strategy: 'both' }) })
+    assert.equal(rejectBothStart.status, 400)
+    const rejectBothSettingsGet = await fetch(`${base}/api/strategy/settings?strategy=both`)
+    assert.equal(rejectBothSettingsGet.status, 400)
+    const rejectBothSettingsPost = await fetch(`${base}/api/strategy/settings`, { method: 'POST', headers, body: JSON.stringify({ ...DEFAULT_SETTINGS, direction: 'both' }) })
+    assert.equal(rejectBothSettingsPost.status, 400)
+    const rejectBothStop = await fetch(`${base}/api/strategy/stop`, { method: 'POST', headers, body: JSON.stringify({ strategy: 'both' }) })
+    assert.equal(rejectBothStop.status, 400)
+    const rejectBothProtection = await fetch(`${base}/api/strategy/protection`, { method: 'POST', headers, body: JSON.stringify({ strategy: 'both', pnlGuardEnabled: false }) })
+    assert.equal(rejectBothProtection.status, 400)
+    const rejectBothManual = await fetch(`${base}/api/strategy/manual`, { method: 'POST', headers, body: JSON.stringify({ strategy: 'both', action: 'exit_leg', side: 'CE' }) })
+    assert.equal(rejectBothManual.status, 400)
+    assert.equal((await fetch(`${base}/api/trades.csv?strategy=both`)).status, 400)
+    assert.equal((await fetch(`${base}/api/orders.csv?strategy=both`)).status, 400)
+
     const after = await (await fetch(`${base}/api/state`)).json() as { sessions: Record<string, { status: string; id: string }> }
     assert.equal(after.sessions.buy.status, 'armed')
     assert.equal(after.sessions.sell.status, 'armed')
-    assert.equal(after.sessions.both.status, 'armed')
     assert.equal((await fetch(`${base}/api/trades.csv?strategy=buy`)).status, 200)
     assert.equal((await fetch(`${base}/api/orders.csv?strategy=sell`)).status, 200)
 
@@ -141,13 +156,12 @@ test('Feed stale detection blocks new entries after 30s without ticks and reconn
     await multi.restore()
     await multi.start('paper', 'buy')
     await multi.start('paper', 'sell')
-    await multi.start('paper', 'both')
 
     // No tick yet -> stale
     assert.equal(multi.isFeedStale(now), true)
     assert.equal(multi.slots.buy.isEntryFeedBlocked?.(), true)
 
-    // Fresh tick arrives -> healthy for all 3 slots
+    // Fresh tick arrives -> healthy for both slots
     feed.onMark({ token: '26000', price: 25000, receivedAt: now, source: 'websocket' })
     assert.equal(multi.isFeedStale(now + 10_000), false)
     assert.equal(multi.slots.buy.isEntryFeedBlocked?.(), false)
@@ -168,7 +182,7 @@ test('Feed stale detection blocks new entries after 30s without ticks and reconn
   }
 })
 
-test('Restart recovery restores all 3 paper sessions intact', async () => {
+test('Restart recovery restores BUY and SELL paper sessions intact', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'n009-restart-'))
   const now = istTime('2026-12-28', '09:16')
   const saved = { apiKey: 'test-key', accessToken: 'test-token', account: 'TEST123', name: 'Test User', expiresAt: now + 86_400_000, authMethod: 'totp' as const }
@@ -181,11 +195,9 @@ test('Restart recovery restores all 3 paper sessions intact', async () => {
   await multi1.restore()
   await multi1.start('paper', 'buy')
   await multi1.start('paper', 'sell')
-  await multi1.start('paper', 'both')
   const idsBefore = {
     buy: multi1.sessionFor('buy')?.id,
     sell: multi1.sessionFor('sell')?.id,
-    both: multi1.sessionFor('both')?.id,
   }
   await multi1.checkpointForRestart()
   store1.close()
@@ -197,22 +209,20 @@ test('Restart recovery restores all 3 paper sessions intact', async () => {
   await multi2.restore()
   assert.equal(multi2.sessionFor('buy')?.id, idsBefore.buy)
   assert.equal(multi2.sessionFor('sell')?.id, idsBefore.sell)
-  assert.equal(multi2.sessionFor('both')?.id, idsBefore.both)
   assert.equal(multi2.sessionFor('buy')?.status, 'armed')
   assert.equal(multi2.sessionFor('sell')?.status, 'armed')
-  assert.equal(multi2.sessionFor('both')?.status, 'armed')
   store2.close()
   rmSync(dir, { recursive: true, force: true })
 })
 
-test('Insights includes per-strategy BUY/SELL/BOTH breakdown, disk health, and bumped version', () => {
+test('Insights includes per-strategy BUY/SELL breakdown (without BOTH), preserves legacy records, disk health, and bumped version', () => {
   const dir = mkdtempSync(join(tmpdir(), 'n009-insights-'))
   const store = new Store(dir)
   try {
-    const mkSession = (id: string, dirSettings: typeof DEFAULT_SETTINGS, pnl: number, reason: 'TARGET_2' | 'STOP_LOSS'): TradingSession => ({
+    const mkSession = (id: string, dirSettings: Record<string, unknown>, pnl: number, reason: 'TARGET_2' | 'STOP_LOSS'): TradingSession => ({
       id, date: '2026-12-26', account: 'TEST123', mode: 'paper', status: 'stopped', message: 'done',
       atm: 25000, expiry: '2026-12-31', legs: {}, pending: null, pnlVerified: true, activity: [], orderAudit: [],
-      settings: dirSettings,
+      settings: dirSettings as unknown as typeof DEFAULT_SETTINGS,
       trades: dirSettings.direction === 'sell'
         ? [
             { id: `${id}-in`, orderId: `${id}-o1`, at: 1000, mode: 'paper', side: 'CE', symbol: 'NIFTY25000CE', transaction: 'SELL', quantity: 65, price: 100, reason: 'BREAKOUT', pnl: null },
@@ -225,7 +235,8 @@ test('Insights includes per-strategy BUY/SELL/BOTH breakdown, disk health, and b
     })
     store.saveSession(mkSession('s-buy', { ...DEFAULT_SETTINGS, direction: 'buy' }, 650, 'TARGET_2'))
     store.saveSession(mkSession('s-sell', { ...SELL_DEFAULT_SETTINGS }, -325, 'STOP_LOSS'))
-    store.saveSession(mkSession('s-both', { ...BOTH_DEFAULT_SETTINGS }, 1300, 'TARGET_2'))
+    // Legacy archived BOTH record stays in SQLite untouched without exposing a BOTH breakdown bucket.
+    store.saveSession(mkSession('s-both-legacy', { ...DEFAULT_SETTINGS, direction: 'both' }, 1300, 'TARGET_2'))
 
     const insights = new StrategyInsights(dir, store, () => null)
     const report = insights.analyze('paper')
@@ -233,19 +244,20 @@ test('Insights includes per-strategy BUY/SELL/BOTH breakdown, disk health, and b
     assert.equal(report.byStrategy?.buy.targetExits, 1)
     assert.equal(report.byStrategy?.sell.grossPnl, -325)
     assert.equal(report.byStrategy?.sell.stopLossExits, 1)
-    assert.equal(report.byStrategy?.both.grossPnl, 1300)
+    assert.equal('both' in (report.byStrategy ?? {}), false)
     assert.equal(report.stats.grossPnl, 1625)
+    assert.ok(store.get('session:history:s-both-legacy'), 'legacy BOTH history record must remain intact')
 
     const disk = readDiskHealth(dir)
     assert.ok(disk && disk.totalBytes > 0 && typeof disk.warning === 'boolean')
-    assert.equal(ENGINE_VERSION, '2026.12.30-classic-1m-v2')
+    assert.equal(ENGINE_VERSION, '2027.01.01-nifty-target-v1')
   } finally {
     store.close()
     rmSync(dir, { recursive: true, force: true })
   }
 })
 
-test('TOTP verify syncs broker.connected and phase across all slots even when primaryDir changes', async () => {
+test('TOTP verify syncs broker.connected and phase across BUY and SELL slots even when primaryDir changes', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'n009-totp-sync-'))
   const store = new Store(dir)
   const now = istTime('2026-12-28', '09:16')
@@ -258,33 +270,27 @@ test('TOTP verify syncs broker.connected and phase across all slots even when pr
   const feed = { status: 'disconnected' as const, lastTickAt: null, connect() {}, close() {}, onMark: () => {}, onChange: () => {} }
   const multi = new MultiEngine(broker, store, feed, () => now)
   try {
-    // Save linked account so beginTotp(undefined) uses saved credentials, but start disconnected
     store.saveBroker({ ...saved, expiresAt: now - 1000 })
     broker.credentials = { ...saved, expiresAt: now - 1000 }
     await multi.restore()
     assert.equal(multi.snapshot('csrf').broker.connected, false)
 
-    // Verify via slots.buy (same instance server/http.ts captures at workspace creation)
     const flowId = await multi.slots.buy.beginTotp(undefined)
     await multi.slots.buy.verifyLogin(flowId, '123456', 'totp')
 
-    // Even after starting SELL (which switches primaryDir -> 'sell'), ALL 3 slots must report connected === true!
     await multi.start('paper', 'sell')
     const snap = multi.snapshot('csrf')
     assert.equal(snap.broker.connected, true)
     assert.equal(snap.broker.connection?.phase, 'connected')
     assert.equal(multi.slots.buy.connected(), true)
     assert.equal(multi.slots.sell.connected(), true)
-    assert.equal(multi.slots.both.connected(), true)
 
-    // Disconnecting from any slot clears connected state on ALL 3 slots
     await multi.stop('sell')
     await multi.slots.buy.disconnect()
     const afterDisconnect = multi.snapshot('csrf')
     assert.equal(afterDisconnect.broker.connected, false)
     assert.equal(afterDisconnect.broker.connection?.phase, 'idle')
     assert.equal(multi.slots.sell.connected(), false)
-    assert.equal(multi.slots.both.connected(), false)
   } finally {
     store.close()
     rmSync(dir, { recursive: true, force: true })

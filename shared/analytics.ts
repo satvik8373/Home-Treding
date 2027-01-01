@@ -8,7 +8,7 @@ import { productFor, settingsFor } from './settings.ts'
 
 export type Grouping = 'day' | 'week' | 'month'
 
-export interface AnalyticsFilters { from: string; to: string; mode: Mode; strategy: 'all' | 'buy' | 'sell' | 'both'; product: 'all' | 'MIS' | 'NRML'; group: Grouping; account: string }
+export interface AnalyticsFilters { from: string; to: string; mode: Mode; strategy: 'all' | 'buy' | 'sell'; product: 'all' | 'MIS' | 'NRML'; group: Grouping; account: string }
 
 export interface SessionSummary { id: string; date: string; mode: Mode; strategy: string; product: string; account: string; status: string; fills: number; entries: number; closedCycles: number; wins: number; losses: number; breakeven: number; realizedGross: number | null; estimatedCosts: number; estimatedNet: number | null; openLegs: number; pending: boolean; journalCoverage: string; events: number; syncedAt: number | null; syncPending: boolean }
 
@@ -62,6 +62,10 @@ function verifiedLedger(session: TradingSession): boolean {
 
   const remaining = new Map<string, number>(), entries = new Map<string, 'BUY' | 'SELL'>()
 
+  const rawDirection = (session.settings as { direction?: string } | undefined)?.direction
+
+  const isLegacyBoth = rawDirection === 'both'
+
   const direction = directionOf(session.settings)
 
   for (const trade of [...session.trades].sort((a, b) => a.at - b.at)) {
@@ -72,7 +76,7 @@ function verifiedLedger(session: TradingSession): boolean {
 
     if (trade.reason === 'BREAKOUT' || trade.reason === 'MANUAL_ENTRY') {
 
-      if (quantity || !['BUY', 'SELL'].includes(trade.transaction) || trade.reason === 'BREAKOUT' && direction !== 'both' && trade.transaction !== (direction === 'sell' ? 'SELL' : 'BUY')) return false
+      if (quantity || !['BUY', 'SELL'].includes(trade.transaction) || trade.reason === 'BREAKOUT' && !isLegacyBoth && trade.transaction !== (direction === 'sell' ? 'SELL' : 'BUY')) return false
 
       entries.set(key, trade.transaction); remaining.set(key, trade.quantity)
 
@@ -104,7 +108,9 @@ export function summarize(session: TradingSession): Omit<SessionSummary, 'journa
 
   const realizedGross = verified ? round(session.trades.reduce((sum, trade) => sum + (trade.pnl ?? 0), 0)) : null
 
-  return { id: session.id, date: session.date, mode: session.mode, strategy: directionOf(session.settings), product: productFor(settingsFor(session)), account: session.account, status: session.status, fills: session.trades.length, entries: session.trades.filter(trade => trade.reason === 'BREAKOUT').length, closedCycles: completed.length, wins: completed.filter(x => x.pnl > 0).length, losses: completed.filter(x => x.pnl < 0).length, breakeven: completed.filter(x => x.pnl === 0).length, realizedGross, estimatedCosts, estimatedNet: realizedGross == null ? null : round(realizedGross - estimatedCosts), openLegs: Object.values(session.legs).filter(leg => !!leg?.position).length, pending: !!session.pending }
+  const rawDirection = (session.settings as { direction?: string } | undefined)?.direction
+
+  return { id: session.id, date: session.date, mode: session.mode, strategy: rawDirection === 'both' ? 'both' : directionOf(session.settings), product: productFor(settingsFor(session)), account: session.account, status: session.status, fills: session.trades.length, entries: session.trades.filter(trade => trade.reason === 'BREAKOUT').length, closedCycles: completed.length, wins: completed.filter(x => x.pnl > 0).length, losses: completed.filter(x => x.pnl < 0).length, breakeven: completed.filter(x => x.pnl === 0).length, realizedGross, estimatedCosts, estimatedNet: realizedGross == null ? null : round(realizedGross - estimatedCosts), openLegs: Object.values(session.legs).filter(leg => !!leg?.position).length, pending: !!session.pending }
 
 }
 

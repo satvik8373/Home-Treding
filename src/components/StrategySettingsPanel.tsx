@@ -90,7 +90,7 @@ export function StrategySettingsPanel({ saved, effective, active, hasSession = a
         const reloaded = await reloadFromServer()
         if (!reloaded) setError('Saved, but could not reload settings from server to confirm. Refresh to check.')
         else if (!sameSettings(reloaded, settings)) setError('Server returned different settings after save. Check engine storage.')
-        else setNote('Saved to server and reloaded. Current session rules stay locked until the next trading day.')
+        else setNote('Saved to server and reloaded. Protection settings apply immediately to the running session; entry/target rules apply next trading day.')
       }
     } catch (error) { setError(error instanceof Error ? error.message : 'Could not save settings.') }
   }
@@ -126,6 +126,28 @@ export function StrategySettingsPanel({ saved, effective, active, hasSession = a
       else setNote(isSquareOffEnabled(reloaded) ? `Auto square-off ON (${reloaded.cutoff} IST). Saved on server.` : 'Auto square-off OFF. Saved on server; manual Stop, SL, targets, candle exits and broker MIS auto square-off still apply.')
     }
   }
+  async function togglePnlClaim(checked: boolean) {
+    setError(''); setNote('')
+    const profit = Number(shownForm.profitClaimInr.trim() || 0)
+    const loss = Number(shownForm.lossClaimInr.trim() || 0)
+    if (checked && !(profit > 0) && !(loss > 0)) {
+      edit({ pnlGuard: true })
+      setNote('Enter a Profit Claim or Loss Claim amount above 0, then click Save settings.')
+      return
+    }
+    setPnlGuard(checked)
+    const result = await action('/api/strategy/protection', {
+      strategy: directionOf(saved),
+      pnlGuardEnabled: checked,
+      profitClaimInr: Number.isFinite(profit) && profit >= 0 ? profit : 0,
+      lossClaimInr: Number.isFinite(loss) && loss >= 0 ? loss : 0,
+    }, 'toggle-pnl-claim')
+    if (result) {
+      const reloaded = await reloadFromServer()
+      if (!reloaded) setError('Updated, but could not reload protection from server to confirm. Refresh to check.')
+      else setNote(reloaded.pnlGuardEnabled ? `P&L Claim ON (${claimSummaryText(true, reloaded.profitClaimInr ?? 0, reloaded.lossClaimInr ?? 0)}). Saved on server and active immediately.` : 'P&L Claim OFF. Saved on server and active immediately.')
+    }
+  }
   return <section className="strategy-settings" aria-labelledby="strategy-settings-title">
     <header className="settings-heading"><div><span className="settings-kicker">{strategyName(saved).toUpperCase()} / CONFIGURATION</span><h2 id="strategy-settings-title">Strategy settings</h2><p>Set your entries, target exits and protection in one place.</p></div><span className="settings-status"><LockKeyhole size={13} />Applies next trading day</span></header>
     <form onSubmit={event => { event.preventDefault(); void save() }}>
@@ -133,19 +155,20 @@ export function StrategySettingsPanel({ saved, effective, active, hasSession = a
         <section className="settings-section" aria-labelledby="entry-settings-title">
           <div className="settings-section-heading"><span className="settings-section-icon"><ArrowUpRight size={18} /></span><div><h3 id="entry-settings-title">Entry setup</h3><p>Size and conditions for each new position.</p></div><span className="settings-section-number">01</span></div>
           <div className="settings-field-grid">
-            {numberField('entryLots', 'Entry size', directionOf(saved) === 'sell' ? 'Lots sold short per enabled leg.' : directionOf(saved) === 'both' ? 'Lots per enabled leg (bi-directional).' : 'Lots bought per enabled leg.', 'lots')}
+            {numberField('entryLots', 'Entry size', directionOf(saved) === 'sell' ? 'Lots sold short per enabled leg.' : 'Lots bought per enabled leg.', 'lots')}
             <label className="setting-field"><span>Broker product</span><select value={shownProduct} disabled={disabled} onChange={event => edit({ product: event.target.value as BrokerProduct })}><option value="MIS">Day Trade (MIS)</option><option value="NRML">Carry Forward (NRML)</option></select><small>Both products follow this strategy’s square-off time. Overnight holding is not enabled.</small></label>
-            {numberField('breakoutPercent', directionOf(saved) === 'sell' ? 'Breakout below reference' : directionOf(saved) === 'both' ? 'Breakout above/below reference' : 'Breakout above reference', 'Uses the fixed opening option close.', '%')}
+            {numberField('breakoutPercent', directionOf(saved) === 'sell' ? 'Breakout below reference' : 'Breakout above reference', 'Uses the fixed opening option close.', '%')}
             <fieldset className="setting-legs"><legend>Trade legs</legend><div>{(['CE', 'PE'] as const).map(side => <label key={side}><input type="checkbox" checked={shownSides.includes(side)} disabled={disabled} onChange={event => edit({ sides: event.target.checked ? [...shownSides, side] : shownSides.filter(value => value !== side) })} /><span>{side === 'CE' ? 'Call' : 'Put'}<small>{side}</small></span></label>)}</div><small>Both legs use their own reference and position.</small></fieldset>
           </div>
         </section>
         <section className="settings-section" aria-labelledby="target-settings-title">
           <div className="settings-section-heading"><span className="settings-section-icon"><Crosshair size={18} /></span><div><h3 id="target-settings-title">Target exits</h3><p>Untick either target to disable it. Regular exits and square-off remain active.</p></div><span className="settings-section-number">02</span></div>
           <div className="settings-target-grid">{shownRules.map((rule, index) => <fieldset className="settings-target" key={index}><legend><span>T{index + 1}</span><label><input type="checkbox" checked={shownEnabled[index]} disabled={disabled} onChange={event => toggleTarget(index, event.target.checked)} />Enable Target {index + 1}</label></legend><fieldset disabled={disabled || !shownEnabled[index]} className="settings-target-fields">
-            <label className="setting-field"><span>Exit by</span><select value={rule.kind === 'minutes' || rule.kind === 'clock' ? 'time' : 'price'} disabled={disabled} onChange={event => {
-              changeRule(index, event.target.value === 'time' ? { kind: 'clock', time: '' } : { kind: 'points', value: index ? 40 : 20 })
-            }}><option value="price">Price</option><option value="time">Time</option></select></label>
-            <label className="setting-field"><span>{rule.kind === 'clock' || rule.kind === 'minutes' ? 'Exit time · IST' : rule.kind === 'percent' ? directionOf(saved) === 'sell' ? 'Fall from entry · %' : 'Gain from entry · %' : rule.kind === 'price' ? 'Option premium · ₹' : directionOf(saved) === 'sell' ? 'Premium points below entry' : 'Premium points above entry'}</span><div className="setting-input">{rule.kind === 'clock' || rule.kind === 'minutes' ? <input type="time" min="09:20" max={lastTargetTime} step="60" value={rule.kind === 'clock' ? rule.time : ''} disabled={disabled} onChange={event => changeRule(index, { kind: 'clock', time: event.target.value })} required /> : <input type="number" min="0.01" max={rule.kind === 'percent' ? 1000 : 100000} step="0.01" value={Number.isFinite(rule.value) ? rule.value : ''} disabled={disabled} onChange={event => changeRule(index, { ...rule, value: event.target.value === '' ? NaN : Number(event.target.value) })} required />}<span>{rule.kind === 'clock' || rule.kind === 'minutes' ? 'IST' : rule.kind === 'percent' ? '%' : rule.kind === 'price' ? '₹' : 'pts'}</span></div>{rule.kind === 'minutes' && <small>Saved duration: {rule.value} min after entry. Select an IST time to replace it; current session stays unchanged.</small>}</label>
+            <label className="setting-field"><span>Exit by</span><select value={rule.kind === 'minutes' || rule.kind === 'clock' ? 'time' : rule.kind === 'nifty_points' ? 'nifty_points' : 'price'} disabled={disabled} onChange={event => {
+              const mode = event.target.value
+              changeRule(index, mode === 'time' ? { kind: 'clock', time: '' } : mode === 'nifty_points' ? { kind: 'nifty_points', value: 99 } : { kind: 'points', value: index ? 40 : 20 })
+            }}><option value="price">Price</option><option value="time">Time</option><option value="nifty_points">NIFTY points</option></select></label>
+            <label className="setting-field"><span>{rule.kind === 'clock' || rule.kind === 'minutes' ? 'Exit time · IST' : rule.kind === 'nifty_points' ? `NIFTY points beyond ${shownForm.breakoutPercent || '0.09'}% level` : rule.kind === 'percent' ? directionOf(saved) === 'sell' ? 'Fall from entry · %' : 'Gain from entry · %' : rule.kind === 'price' ? 'Option premium · ₹' : directionOf(saved) === 'sell' ? 'Premium points below entry' : 'Premium points above entry'}</span><div className="setting-input">{rule.kind === 'clock' || rule.kind === 'minutes' ? <input type="time" min="09:20" max={lastTargetTime} step="60" value={rule.kind === 'clock' ? rule.time : ''} disabled={disabled} onChange={event => changeRule(index, { kind: 'clock', time: event.target.value })} required /> : <input type="number" min={rule.kind === 'nifty_points' ? '0.05' : '0.01'} max={rule.kind === 'percent' ? 1000 : rule.kind === 'nifty_points' ? 5000 : 100000} step="0.01" value={Number.isFinite(rule.value) ? rule.value : ''} disabled={disabled} onChange={event => changeRule(index, { ...rule, value: event.target.value === '' ? NaN : Number(event.target.value) })} required />}<span>{rule.kind === 'clock' || rule.kind === 'minutes' ? 'IST' : rule.kind === 'percent' ? '%' : rule.kind === 'price' ? '₹' : 'pts'}</span></div>{rule.kind === 'minutes' && <small>Saved duration: {rule.value} min after entry. Select an IST time to replace it; current session stays unchanged.</small>}{rule.kind === 'nifty_points' && <small>Market UP (BUY CE / SELL PE): NIFTY upper + {Number.isFinite(rule.value) ? rule.value : '—'} pts. Market DOWN (BUY PE / SELL CE): NIFTY lower − {Number.isFinite(rule.value) ? rule.value : '—'} pts.</small>}</label>
             {index === 0 ? numberField('target1Lots', directionOf(saved) === 'sell' ? 'Buy back quantity' : 'Sell quantity', 'Use 0 to skip the first target.', 'lots') : <label className="setting-field"><span>{directionOf(saved) === 'sell' ? 'Buy back quantity' : 'Sell quantity'}</span><div className="setting-input"><input type="number" min="1" max="20" step="1" value={shownEnabled[0] ? target2Lots : shownForm.entryLots} disabled={disabled || !shownEnabled[0]} onChange={event => {
               const value = event.target.value, remaining = Number(value), entry = Number(shownForm.entryLots)
               edit({ form: value.trim() && Number.isInteger(remaining) ? { ...shownForm, target1Lots: String(entry - remaining) } : shownForm }); setTarget2Draft(value)
@@ -156,8 +179,8 @@ export function StrategySettingsPanel({ saved, effective, active, hasSession = a
         <section className="settings-section" aria-labelledby="protection-settings-title">
           <div className="settings-section-heading"><span className="settings-section-icon"><ShieldCheck size={18} /></span><div><h3 id="protection-settings-title">Protection & session</h3><p>Keep exits and the trading window under control.</p></div><span className="settings-section-number">03</span></div>
           <div className="settings-field-grid">
-            {numberField('stopLossPoints', 'Reference stop', directionOf(saved) === 'sell' ? 'Points above opening close. 0 disables this stop.' : directionOf(saved) === 'both' ? 'Points beyond opening close (± pts). 0 disables this stop.' : 'Points below opening close. 0 disables this stop.', 'pts')}
-            {numberField('exitPercent', directionOf(saved) === 'sell' ? 'Upper candle-close exit' : directionOf(saved) === 'both' ? 'Opposite candle-close exit' : 'Lower candle-close exit', directionOf(saved) === 'sell' ? 'Cover above reference after a completed 1-minute candle.' : directionOf(saved) === 'both' ? 'Exit when a 1-minute candle closes across the channel.' : 'Exit below reference after a completed 1-minute candle.', '%')}
+            {numberField('stopLossPoints', 'Reference stop', directionOf(saved) === 'sell' ? 'Points above opening close. 0 disables this stop.' : 'Points below opening close. 0 disables this stop.', 'pts')}
+            {numberField('exitPercent', directionOf(saved) === 'sell' ? 'Upper candle-close exit' : 'Lower candle-close exit', directionOf(saved) === 'sell' ? 'Cover above reference after a completed 1-minute candle.' : 'Exit below reference after a completed 1-minute candle.', '%')}
             <div className="setting-field">
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                 <span>Square-off time</span>
@@ -193,7 +216,7 @@ export function StrategySettingsPanel({ saved, effective, active, hasSession = a
                 aria-label="Enable Profit and Loss Claim protection"
                 checked={shownPnlGuard}
                 disabled={disabled}
-                onChange={event => edit({ pnlGuard: event.target.checked })}
+                onChange={event => void togglePnlClaim(event.target.checked)}
               />
               <span className="settings-switch-track" aria-hidden="true" />
               <span className="settings-switch-text">{shownPnlGuard ? 'On' : 'Off'}</span>

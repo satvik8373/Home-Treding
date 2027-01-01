@@ -56,26 +56,31 @@ test('daily/weekly/monthly analytics count complete cycles rather than partial f
   assert.throws(() => analyticsFilters({ mode: 'all' }), /separately/); assert.throws(() => analyticsFilters({ from: '2026-02-30' }), /valid date/)
 })
 
-test('Both analytics verifies short and long cycles, repairs cached summaries on read, and accepts its strategy filter', async t => {
+test('Legacy Both history stays preserved and verifiable under strategy=all while strategy=both filter is rejected', async t => {
   const root = await mkdtemp(join(tmpdir(),'n009-both-analytics-')), store = new Store(root)
   t.after(async () => { store.close(); await rm(root,{recursive:true,force:true}) })
   const value = await session('2026-11-23')
-  value.settings = {...DEFAULT_SETTINGS,direction:'both'}
+  value.settings = { ...DEFAULT_SETTINGS, direction: 'both' } as unknown as typeof DEFAULT_SETTINGS
   const at = Date.parse('2026-11-23T09:25:00+05:30')
-  const intent = (id:string,reason:OrderIntent['reason'],transaction:'BUY'|'SELL',quantity:number):OrderIntent => ({id,tag:id,side:'CE',symbol:value.legs.CE!.contract.symbol,reason,transaction,quantity,submittedAt:at})
-  applyFill(value,intent('short','BREAKOUT','SELL',260),{orderId:'short',quantity:260,average:100,status:'COMPLETE'},at)
-  applyFill(value,intent('cover','UPPER_CLOSE','BUY',260),{orderId:'cover',quantity:260,average:90,status:'COMPLETE'},at+60000)
+  const symbol = value.legs.CE!.contract.symbol
+  // Seed legacy archived short+cover trades directly (as stored in SQLite prior to BOTH removal).
+  value.trades.push(
+    { id: 'short', orderId: 'short', at, side: 'CE', symbol, transaction: 'SELL', quantity: 260, price: 100, reason: 'BREAKOUT', mode: 'paper', pnl: null },
+    { id: 'cover', orderId: 'cover', at: at + 60_000, side: 'CE', symbol, transaction: 'BUY', quantity: 260, price: 90, reason: 'UPPER_CLOSE', mode: 'paper', pnl: 2600 },
+  )
+  value.legs.CE!.realized = 2600
   cycle(value,at+120000)
   store.saveSession(value)
   const db = new DatabaseSync(join(root,'009.sqlite'))
   db.prepare("UPDATE history_sessions SET summary=json_set(summary,'$.realizedGross',NULL,'$.closedCycles',0),cycles='[]' WHERE id=?").run(value.id)
   db.close()
   const service = new Analytics(store,()=>null,()=>undefined,()=>at)
-  const report = service.read({from:value.date,to:value.date,mode:'paper',strategy:'both'})
+  assert.throws(() => service.read({from:value.date,to:value.date,mode:'paper',strategy:'both'}), /Invalid analytics filters/)
+  const report = service.read({from:value.date,to:value.date,mode:'paper',strategy:'all'})
   assert.equal(report.sessions.length,1);assert.equal(report.sessions[0].strategy,'both')
   assert.equal(report.totals.realizedGross,3900);assert.equal(report.totals.closedCycles,2)
   assert.equal(report.totals.unverifiedSessions,0)
-  assert.equal(service.read({from:value.date,to:value.date,mode:'live',strategy:'both'}).sessions.length,0)
+  assert.equal(service.read({from:value.date,to:value.date,mode:'live',strategy:'all'}).sessions.length,0)
   const html = renderToStaticMarkup(createElement(AnalyticsCalendar,{month:'2026-11',sessions:report.sessions,today:value.date,selected:value.date,onMonth(){},onDay(){}}))
   assert.match(html,/November 2026/);assert.match(html,/5 fills/)
   assert.match(html,/3,900/);assert.match(html,/Previous calendar month/)

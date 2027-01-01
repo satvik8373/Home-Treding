@@ -4,7 +4,9 @@ import { DEFAULT_SETTINGS, sameSettings, validateSettings, productFor } from '..
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { StrategySettingsPanel } from '../src/components/StrategySettingsPanel.tsx'
-import { targetPrice, targetDeadline } from '../shared/targets.ts'
+import { targetPrice, targetDeadline, niftyLevels, niftyTargetLevel } from '../shared/targets.ts'
+import { INDEX_TOKEN } from '../server/broker.ts'
+import { LegCard } from '../src/components/LegCard.tsx'
 import { applyFill, targetSignal, priceExitSignal } from '../server/strategy.ts'
 import { DAY, fixture, contract } from './helpers.ts'
 import { istTime } from '../server/time.ts'
@@ -34,8 +36,8 @@ test('settings renders only Price and Time choices and saving preferences preser
   assert.equal(JSON.stringify(f.controller.session!.settings), before)
   assert.deepEqual(f.store.get('strategy:settings'), saved)
   const html = renderToStaticMarkup(createElement(StrategySettingsPanel, { saved, effective: DEFAULT_SETTINGS, active: true, online: true, working: '', action: async () => null }))
-  for (const kind of ['price', 'time']) assert.equal((html.match(new RegExp(`option value="${kind}"`, 'g')) ?? []).length, 2)
-  assert.equal((html.match(/<option /g) ?? []).length, 6, 'two broker products and two Price/Time choices per target')
+  for (const kind of ['price', 'time', 'nifty_points']) assert.equal((html.match(new RegExp(`option value="${kind}"`, 'g')) ?? []).length, 2)
+  assert.equal((html.match(/<option /g) ?? []).length, 8, 'two broker products and three Exit-by choices per target')
   assert.doesNotMatch(html, /Minutes after original entry/)
   assert.match(html, /Saved duration: 10 min after entry/)
   assert.equal((html.match(/type="time"/g) ?? []).length, 3, 'both targets use clock inputs, plus square-off')
@@ -116,7 +118,7 @@ test('no-target mode preserves regular exits and closes at the configured 15:15 
 
 test('both targets enabled keep normal exits before square-off, with the original 15:10 default', async () => {
   assert.equal(DEFAULT_SETTINGS.cutoff,'15:10')
-  for (const direction of ['buy','sell','both'] as const) {
+  for (const direction of ['buy','sell'] as const) {
     const f = await fixture(); await f.start('paper')
     const s = f.controller.session!
     s.settings = {...DEFAULT_SETTINGS,direction,target1Enabled:true,target2Enabled:true}
@@ -143,4 +145,95 @@ test('controller pump executes due time targets without requiring a new candle o
   assert.deepEqual(s.trades.map(t => t.reason), ['BREAKOUT', 'TARGET_1', 'TARGET_2'])
   assert.equal(s.trades[1].pnl, -1300)
   assert.equal(f.broker.submitted.length, 0, 'Paper scheduling never sends a broker order')
+})
+
+test('nifty_points Target 1 triggers on NIFTY upper + 99 pts for BUY CE & SELL PE, and mirror lower - 99 pts for BUY PE & SELL CE', async () => {
+  // Choose spot opening close whose +0.09% upper breakout is exactly 23450.00.
+  const spotRefClose = Math.round((23450 / 1.0009 + Number.EPSILON) * 100) / 100
+  assert.equal(niftyLevels(spotRefClose, DEFAULT_SETTINGS).upper, 23450)
+  const expectedLower = niftyLevels(spotRefClose, DEFAULT_SETTINGS).lower
+
+  const buySettings = validateSettings({ ...DEFAULT_SETTINGS, direction: 'buy', target1Rule: { kind: 'nifty_points', value: 99 }, target2Rule: { kind: 'points', value: 40 } })
+  const sellSettings = validateSettings({ ...DEFAULT_SETTINGS, direction: 'sell', target1Rule: { kind: 'nifty_points', value: 99 }, target2Rule: { kind: 'points', value: 40 } })
+  assert.throws(() => validateSettings({ ...DEFAULT_SETTINGS, target1Rule: { kind: 'nifty_points', value: 0 } }))
+  assert.throws(() => validateSettings({ ...DEFAULT_SETTINGS, target1Rule: { kind: 'nifty_points', value: 5001 } }))
+
+  assert.equal(targetPrice(buySettings, 1, 100), null)
+  assert.equal(niftyTargetLevel(buySettings, 1, 'CE', spotRefClose)?.level, 23549)
+  assert.equal(niftyTargetLevel(sellSettings, 1, 'PE', spotRefClose)?.level, 23549)
+  assert.equal(niftyTargetLevel(buySettings, 1, 'PE', spotRefClose)?.level, Math.round((expectedLower - 99 + Number.EPSILON) * 100) / 100)
+  assert.equal(niftyTargetLevel(sellSettings, 1, 'CE', spotRefClose)?.level, Math.round((expectedLower - 99 + Number.EPSILON) * 100) / 100)
+
+  // 1) BUY CE closes Target 1 partial lots when NIFTY spot hits 23549 (even if option premium hasn't reached +20 pts).
+  const fBuy = await fixture()
+  fBuy.controller.saveStrategySettings(buySettings)
+  await fBuy.controller.start('paper', 'buy')
+  for (let i = 0; i < 30 && (!fBuy.controller.session?.legs.CE || fBuy.controller.busy); i++) await new Promise(r => setImmediate(r))
+  const sBuy = fBuy.controller.session!
+  sBuy.spotReference = { start: istTime(DAY, '09:15'), end: istTime(DAY, '09:20'), open: spotRefClose, high: spotRefClose, low: spotRefClose, close: spotRefClose }
+  applyFill(sBuy, { id: 'bce', tag: 'bce', side: 'CE', symbol: contract('CE').symbol, transaction: 'BUY', quantity: 260, reason: 'BREAKOUT', submittedAt: fBuy.now() }, { orderId: 'P-BCE', quantity: 260, average: 100, status: 'COMPLETE' }, fBuy.now())
+  applyFill(sBuy, { id: 'bpe', tag: 'bpe', side: 'PE', symbol: contract('PE').symbol, transaction: 'BUY', quantity: 260, reason: 'BREAKOUT', submittedAt: fBuy.now() }, { orderId: 'P-BPE', quantity: 260, average: 100, status: 'COMPLETE' }, fBuy.now())
+
+  // LegCard shows exact computed NIFTY Target 1 price.
+  const ceHtml = renderToStaticMarkup(createElement(LegCard, {
+    side: 'CE', leg: sBuy.legs.CE, now: fBuy.now(), settings: buySettings, spotRefClose,
+  }))
+  assert.match(ceHtml, /NIFTY 23,549\.00/)
+
+  fBuy.setTime(istTime(DAY, '09:30'))
+  fBuy.mark('CE', 105)
+  fBuy.mark('PE', 98)
+  // Just below 23549 -> no exit yet.
+  fBuy.feed.onMark({ token: INDEX_TOKEN, price: 23548.99, receivedAt: fBuy.now(), source: 'websocket' })
+  await fBuy.controller.pump()
+  assert.equal(sBuy.legs.CE!.position!.quantity, 260)
+  assert.equal(sBuy.legs.PE!.position!.quantity, 260)
+
+  // Hits 23549 -> BUY CE Target 1 (130 units) closes, BUY PE stays open!
+  fBuy.feed.onMark({ token: INDEX_TOKEN, price: 23549, receivedAt: fBuy.now(), source: 'websocket' })
+  await fBuy.controller.pump()
+  assert.equal(sBuy.legs.CE!.position!.quantity, 130)
+  assert.equal(sBuy.legs.PE!.position!.quantity, 260)
+  assert.equal(sBuy.trades.at(-1)!.side, 'CE')
+  assert.equal(sBuy.trades.at(-1)!.transaction, 'SELL')
+  assert.equal(sBuy.trades.at(-1)!.reason, 'TARGET_1')
+
+  // Mirror downside: hits lower - 99 -> BUY PE Target 1 closes!
+  fBuy.feed.onMark({ token: INDEX_TOKEN, price: expectedLower - 99, receivedAt: fBuy.now(), source: 'websocket' })
+  await fBuy.controller.pump()
+  assert.equal(sBuy.legs.PE!.position!.quantity, 130)
+  assert.equal(sBuy.trades.at(-1)!.side, 'PE')
+  assert.equal(sBuy.trades.at(-1)!.reason, 'TARGET_1')
+
+  // 2) SELL PE closes Target 1 partial lots (BUY-back) when NIFTY spot hits 23549 (via REST spotQuote fallback!).
+  const fSell = await fixture()
+  fSell.controller.saveStrategySettings(sellSettings)
+  await fSell.controller.start('paper', 'sell')
+  for (let i = 0; i < 30 && (!fSell.controller.session?.legs.PE || fSell.controller.busy); i++) await new Promise(r => setImmediate(r))
+  const sSell = fSell.controller.session!
+  sSell.spotReference = { start: istTime(DAY, '09:15'), end: istTime(DAY, '09:20'), open: spotRefClose, high: spotRefClose, low: spotRefClose, close: spotRefClose }
+  applyFill(sSell, { id: 'spe', tag: 'spe', side: 'PE', symbol: contract('PE').symbol, transaction: 'SELL', quantity: 260, reason: 'BREAKOUT', submittedAt: fSell.now() }, { orderId: 'P-SPE', quantity: 260, average: 100, status: 'COMPLETE' }, fSell.now())
+  applyFill(sSell, { id: 'sce', tag: 'sce', side: 'CE', symbol: contract('CE').symbol, transaction: 'SELL', quantity: 260, reason: 'BREAKOUT', submittedAt: fSell.now() }, { orderId: 'P-SCE', quantity: 260, average: 100, status: 'COMPLETE' }, fSell.now())
+
+  fSell.setTime(istTime(DAY, '09:35'))
+  fSell.mark('PE', 95)
+  fSell.mark('CE', 102)
+  // Stale/missing spot tick does NOT trigger Target 1.
+  fSell.controller.marks[INDEX_TOKEN] = { token: INDEX_TOKEN, price: 23600, receivedAt: fSell.now() - 10_000, source: 'websocket' }
+  await fSell.controller.pump()
+  assert.equal(sSell.legs.PE!.position!.quantity, 260)
+
+  // Fresh REST spotQuote fallback arrives at 23550 -> SELL PE Target 1 closes, SELL CE stays open!
+  fSell.broker.spotQuote = async () => ({ token: INDEX_TOKEN, price: 23550, receivedAt: fSell.now(), source: 'rest' })
+  await fSell.controller.pump()
+  for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r))
+  await fSell.controller.pump()
+  assert.equal(sSell.legs.PE!.position!.quantity, 130)
+  assert.equal(sSell.legs.CE!.position!.quantity, 260)
+  assert.equal(sSell.trades.at(-1)!.side, 'PE')
+  assert.equal(sSell.trades.at(-1)!.transaction, 'BUY')
+  assert.equal(sSell.trades.at(-1)!.reason, 'TARGET_1')
+
+  // Stop-loss retains priority over NIFTY Target 1 when option crosses SL on the same check.
+  assert.equal(priceExitSignal(sSell.legs.CE!, 125, sellSettings, fSell.now(), expectedLower - 100, spotRefClose), 'STOP_LOSS')
 })

@@ -192,14 +192,17 @@ export function createApp(
     }
   });
   app.get('/api/strategy/settings', (req, res) => {
-    const dir = req.query.strategy === 'sell' ? 'sell' : req.query.strategy === 'both' ? 'both' : 'buy';
+    const rawStrategy = req.query.strategy;
+    if (rawStrategy !== undefined && rawStrategy !== 'buy' && rawStrategy !== 'sell') {
+      return res.status(400).json({ error: 'Choose the Buy or Sell strategy.' });
+    }
+    const dir = rawStrategy === 'sell' ? 'sell' : 'buy';
     if (multi) multi.syncSettingsFromStore();
     else controller.reloadStrategySettings();
     const targetSession = multi ? multi.sessionFor(dir) : controller.session;
     const profiles = {
       buy: multi ? multi.strategySettings('buy') : controller.strategySettings('buy'),
       sell: multi ? multi.strategySettings('sell') : controller.strategySettings('sell'),
-      both: multi ? multi.strategySettings('both') : controller.strategySettings('both'),
     };
     res.json({ saved: profiles[dir], profiles, effective: targetSession?.settings ?? profiles[dir], defaults: DEFAULT_SETTINGS });
   });
@@ -207,16 +210,15 @@ export function createApp(
     const saved = multi ? multi.saveStrategySettings(req.body) : controller.saveStrategySettings(req.body);
     const dir = directionOf(saved);
     if (!multi) {
-      const key = dir === 'sell' ? 'strategy:settings:sell' : dir === 'both' ? 'strategy:settings:both' : 'strategy:settings';
+      const key = dir === 'sell' ? 'strategy:settings:sell' : 'strategy:settings';
       repository.put(key, saved);
     }
     await repository.persist?.();
     const profiles = {
       buy: multi ? multi.strategySettings('buy') : controller.strategySettings('buy'),
       sell: multi ? multi.strategySettings('sell') : controller.strategySettings('sell'),
-      both: multi ? multi.strategySettings('both') : controller.strategySettings('both'),
     };
-    res.json({ saved: profiles[dir], profiles, appliesTo: 'next trading day; today retains the same saved day-session' });
+    res.json({ saved: profiles[dir], profiles, appliesTo: 'protection applies immediately; entry and target rules apply next trading day' });
   });
   app.get('/api/audit', async (_req, res) => res.json(await audit.read()));
   app.get('/api/analytics', (req, res) => res.json(analytics.read(req.query)));
@@ -369,34 +371,38 @@ export function createApp(
     if (mode === "live" && req.body.liveAcknowledged !== true)
       throw new Error("Confirm live orders before starting.");
     const direction = req.body.strategy ?? 'buy';
-    if (!['buy', 'sell', 'both'].includes(direction)) throw new Error('Choose the Buy, Sell, or Both strategy.');
+    if (!['buy', 'sell'].includes(direction)) throw new Error('Choose the Buy or Sell strategy.');
     if (multi) await multi.start(mode as "paper" | "live", direction);
     else await controller.start(mode as "paper" | "live", direction);
     res.status(202).json({ ok: true });
   });
   app.post("/api/strategy/stop", async (req, res) => {
     const raw = req.body?.strategy;
-    const direction = raw === 'buy' || raw === 'sell' || raw === 'both' || raw === 'all' ? raw : undefined;
+    if (raw !== undefined && raw !== 'buy' && raw !== 'sell' && raw !== 'all') throw new Error('Choose the Buy or Sell strategy.');
+    const direction = raw === 'buy' || raw === 'sell' || raw === 'all' ? raw : undefined;
     if (multi) await multi.stop(direction);
     else await controller.stop();
     res.status(202).json({ ok: true });
   });
   app.post("/api/strategy/reconcile", async (req, res) => {
     const raw = req.body?.strategy;
-    const direction = raw === 'buy' || raw === 'sell' || raw === 'both' ? raw : undefined;
+    if (raw !== undefined && raw !== 'buy' && raw !== 'sell') throw new Error('Choose the Buy or Sell strategy.');
+    const direction = raw === 'buy' || raw === 'sell' ? raw : undefined;
     if (multi) await multi.reconcile(direction);
     else await controller.reconcile();
     res.json({ ok: true });
   });
   app.post('/api/strategy/manual', async (req, res) => {
     const raw = req.body?.strategy;
-    const direction = raw === 'buy' || raw === 'sell' || raw === 'both' ? raw : undefined;
+    if (raw !== undefined && raw !== 'buy' && raw !== 'sell') throw new Error('Choose the Buy or Sell strategy.');
+    const direction = raw === 'buy' || raw === 'sell' ? raw : undefined;
     const result = multi ? await multi.manualAction(req.body ?? {}, direction) : await controller.manualAction(req.body ?? {});
     res.json(result);
   });
   app.post('/api/strategy/protection', async (req, res) => {
     const raw = req.body?.strategy;
-    const direction = raw === 'buy' || raw === 'sell' || raw === 'both' ? raw : undefined;
+    if (raw !== undefined && raw !== 'buy' && raw !== 'sell') throw new Error('Choose the Buy or Sell strategy.');
+    const direction = raw === 'buy' || raw === 'sell' ? raw : undefined;
     const saved = multi ? await multi.updateCurrentProtection(req.body ?? {}, direction) : await controller.updateCurrentProtection(req.body ?? {});
     await repository.persist?.();
     const dir = directionOf(saved);
@@ -419,7 +425,10 @@ export function createApp(
   for (const kind of ['trades', 'orders'] as const) {
     app.get(`/api/${kind}.csv`, (req, res) => {
       const strat = req.query.strategy;
-      const picked = strat === 'buy' || strat === 'sell' || strat === 'both' ? strat : undefined;
+      if (strat !== undefined && strat !== 'buy' && strat !== 'sell') {
+        return res.status(400).json({ error: 'Choose the Buy or Sell strategy.' });
+      }
+      const picked = strat === 'buy' || strat === 'sell' ? strat : undefined;
       const targetSession = multi && picked ? multi.sessionFor(picked) : controller.session;
       const report = kind === 'trades' ? tradesReport(targetSession) : ordersReport(targetSession);
       res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${report.filename}"` }).send(report.body);

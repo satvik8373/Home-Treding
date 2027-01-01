@@ -5,11 +5,12 @@ import type { Activity, AppState, BrokerConnection, Candle, Mark, Mode, OrderAud
 import { RULES } from '../shared/model.ts'
 import { freshMark } from '../shared/market.ts'
 import { BrokerError, INDEX_TOKEN, type TradingBroker, type MStock } from './broker.ts'
-import { applyFill, candleSignal, isEntryReason, levels, observeReentry, orderQuantity, priceExitSignal, validCandle } from './strategy.ts'
+import { applyFill, candleSignal, isEntryReason, levels, observeReentry, orderQuantity, priceExitSignal, targetSignal, validCandle } from './strategy.ts'
+import { targetEnabled, targetRule } from '../shared/targets.ts'
 import { aggregateReference, completedBoundary, isTradingDay, istDate, istTime } from './time.ts'
 import type { Store } from './store.ts'
 import type { MarketFeed } from './feed.ts'
-import { DEFAULT_SETTINGS, SELL_DEFAULT_SETTINGS, BOTH_DEFAULT_SETTINGS, effectiveCutoff, isSquareOffEnabled, sameSettings, settingsFor, validateSettings, productFor, pnlClaimLimits } from '../shared/settings.ts'
+import { DEFAULT_SETTINGS, SELL_DEFAULT_SETTINGS, effectiveCutoff, isSquareOffEnabled, sameSettings, settingsFor, validateSettings, productFor, pnlClaimLimits } from '../shared/settings.ts'
 import type { StrategySettings } from '../shared/settings.ts'
 import { rejectionSummary, matchesPositionRow, isNiftyDerivativePosition } from './orderIdentity.ts'
 
@@ -60,6 +61,7 @@ export class Controller {
   }
   private lastQuotes = 0
   private quotesInFlight = false
+  private spotQuotesInFlight = false
   private quoteTasks = new Map<Side, Promise<void>>()
   private quoteIssues: Partial<Record<Side, string>> = {}
   private lastPositionCheck = 0
@@ -75,7 +77,6 @@ export class Controller {
   private savedSession = ''
   private suspended = false
   private sellPreferences: StrategySettings = structuredClone(SELL_DEFAULT_SETTINGS)
-  private bothPreferences: StrategySettings = structuredClone(BOTH_DEFAULT_SETTINGS)
   private preferences: StrategySettings = structuredClone(DEFAULT_SETTINGS)
   constructor(public broker: TradingBroker & Partial<Pick<MStock, 'login' | 'verify' | 'verifyAccount' | 'logout' | 'onAuthFailure' | 'setFetcher'>>,
     private store: Repository, public feed: Feed, private now = Date.now) {
@@ -92,21 +93,40 @@ export class Controller {
       this.onChange()
     }
     this.session = store.session()
-    const safeSettings = (raw: unknown, fallback: StrategySettings, key: string): StrategySettings => {
-      try { return validateSettings(raw) }
+    if (this.session?.settings) {
+      const s = this.session.settings as StrategySettings & Record<string, unknown>
+      if (s.squareOffEnabled === undefined || s.pnlGuardEnabled === undefined || s.profitClaimInr === undefined || s.lossClaimInr === undefined) {
+        this.session.settings = {
+          ...s,
+          squareOffEnabled: typeof s.squareOffEnabled === 'boolean' ? s.squareOffEnabled : true,
+          pnlGuardEnabled: typeof s.pnlGuardEnabled === 'boolean' ? s.pnlGuardEnabled : false,
+          profitClaimInr: typeof s.profitClaimInr === 'number' && Number.isFinite(s.profitClaimInr) ? s.profitClaimInr : 0,
+          lossClaimInr: typeof s.lossClaimInr === 'number' && Number.isFinite(s.lossClaimInr) ? s.lossClaimInr : 0,
+        }
+      }
+    }
+    const safeSettings = (raw: unknown, fallback: StrategySettings, key: string, persistBackfill = false): StrategySettings => {
+      try {
+        const normalized = validateSettings(raw)
+        if (persistBackfill && raw && typeof raw === 'object' && !Array.isArray(raw)) {
+          const obj = raw as Record<string, unknown>
+          if (obj.squareOffEnabled === undefined || obj.pnlGuardEnabled === undefined || obj.profitClaimInr === undefined || obj.lossClaimInr === undefined) {
+            store.put?.(key, normalized)
+          }
+        }
+        return normalized
+      }
       catch (error) {
         console.warn(`[n009] Invalid saved ${key}; falling back to default settings.`, error instanceof Error ? error.message : '')
         return structuredClone(fallback)
       }
     }
     const savedSettings = store.get?.('strategy:settings')
-    if (savedSettings) this.preferences = safeSettings(savedSettings, DEFAULT_SETTINGS, 'strategy:settings')
+    if (savedSettings) this.preferences = safeSettings(savedSettings, DEFAULT_SETTINGS, 'strategy:settings', true)
+    else store.put?.('strategy:settings', this.preferences)
     const savedSell = store.get?.('strategy:settings:sell')
-    if (savedSell) this.sellPreferences = safeSettings({ ...(savedSell as object), direction: 'sell' }, SELL_DEFAULT_SETTINGS, 'strategy:settings:sell')
+    if (savedSell) this.sellPreferences = safeSettings({ ...(savedSell as object), direction: 'sell' }, SELL_DEFAULT_SETTINGS, 'strategy:settings:sell', true)
     else { this.sellPreferences = { ...structuredClone(this.preferences), direction: 'sell' }; store.put?.('strategy:settings:sell', this.sellPreferences) }
-    const savedBoth = store.get?.('strategy:settings:both')
-    if (savedBoth) this.bothPreferences = safeSettings({ ...(savedBoth as object), direction: 'both' }, BOTH_DEFAULT_SETTINGS, 'strategy:settings:both')
-    else { this.bothPreferences = { ...structuredClone(this.preferences), direction: 'both' }; store.put?.('strategy:settings:both', this.bothPreferences) }
     feed.onMark = mark => {
       if (this.suspended) return
       if (!freshMark(mark, this.now())) return
@@ -120,14 +140,24 @@ export class Controller {
         if (this.checkPnlClaim(this.session)) {
           if (this.busy || this.pumpTask) this.repumpPending = true
         } else {
+          const spotPrice = this.freshSpot()?.price ?? null
+          const spotRefClose = this.session.spotReference?.close ?? null
+          const sessionSettings = settingsFor(this.session)
           for (const side of SIDES) {
             const leg = this.session.legs[side]
-            if (leg?.contract.token === mark.token) {
-              const exit = priceExitSignal(leg, mark.price, settingsFor(this.session), this.now())
-              if (exit && (!leg.exitReason || exit === 'STOP_LOSS' && ['TARGET_1', 'TARGET_2'].includes(leg.exitReason))) {
-                leg.exitReason = exit; this.save()
-                if (this.busy || this.pumpTask) this.repumpPending = true
-              }
+            if (!leg?.position) continue
+            const isOptionTick = leg.contract.token === mark.token
+            const isSpotTick = mark.token === INDEX_TOKEN && this.usesNiftyTarget(this.session)
+            if (!isOptionTick && !isSpotTick) continue
+            const optPrice = isOptionTick ? mark.price : this.fresh(side)?.price ?? 0
+            const exit = optPrice > 0
+              ? priceExitSignal(leg, optPrice, sessionSettings, this.now(), spotPrice, spotRefClose)
+              : isSpotTick
+                ? targetSignal(leg, 0, sessionSettings, this.now(), spotPrice, spotRefClose)
+                : null
+            if (exit && (!leg.exitReason || exit === 'STOP_LOSS' && ['TARGET_1', 'TARGET_2'].includes(leg.exitReason))) {
+              leg.exitReason = exit; this.save()
+              if (this.busy || this.pumpTask) this.repumpPending = true
             }
           }
         }
@@ -137,7 +167,7 @@ export class Controller {
     feed.onChange = () => this.onChange()
   }
   connected(): boolean { return this.verified && !!this.broker.credentials && this.broker.credentials.expiresAt > this.now() }
-  strategySettings(direction: StrategyDirection = 'buy'): StrategySettings { return structuredClone(direction === 'sell' ? this.sellPreferences : direction === 'both' ? this.bothPreferences : this.preferences) }
+  strategySettings(direction: StrategyDirection = 'buy'): StrategySettings { return structuredClone(direction === 'sell' ? this.sellPreferences : this.preferences) }
   reloadStrategySettings(): void {
     const safeSettings = (raw: unknown, fallback: StrategySettings): StrategySettings => {
       try { return validateSettings(raw) } catch { return structuredClone(fallback) }
@@ -146,23 +176,43 @@ export class Controller {
     if (savedSettings) this.preferences = safeSettings(savedSettings, DEFAULT_SETTINGS)
     const savedSell = this.store.get?.('strategy:settings:sell')
     if (savedSell) this.sellPreferences = safeSettings({ ...(savedSell as object), direction: 'sell' }, SELL_DEFAULT_SETTINGS)
-    const savedBoth = this.store.get?.('strategy:settings:both')
-    if (savedBoth) this.bothPreferences = safeSettings({ ...(savedBoth as object), direction: 'both' }, BOTH_DEFAULT_SETTINGS)
   }
   saveStrategySettings(input: unknown): StrategySettings {
     const settings = validateSettings(input)
     if (!this.store.put) throw new Error('Persistent settings storage is unavailable.')
     const dir = directionOf(settings)
-    const key = dir === 'sell' ? 'strategy:settings:sell' : dir === 'both' ? 'strategy:settings:both' : 'strategy:settings'
+    const key = dir === 'sell' ? 'strategy:settings:sell' : 'strategy:settings'
     this.store.put(key, settings)
     if (dir === 'sell') this.sellPreferences = settings
-    else if (dir === 'both') this.bothPreferences = settings
     else this.preferences = settings
-    if (this.session && directionOf(this.session.settings) === dir && input && typeof input === 'object' && (input as Record<string, unknown>).squareOffEnabled !== undefined) {
-      this.session.settings = { ...settingsFor(this.session), squareOffEnabled: isSquareOffEnabled(settings) }
-      this.save()
+    let triggered = false
+    if (this.session && directionOf(this.session.settings) === dir && input && typeof input === 'object') {
+      const body = input as Record<string, unknown>
+      const prev = settingsFor(this.session)
+      const next: StrategySettings = {
+        ...prev,
+        ...(body.squareOffEnabled !== undefined ? { squareOffEnabled: isSquareOffEnabled(settings) } : {}),
+        ...(body.pnlGuardEnabled !== undefined ? { pnlGuardEnabled: settings.pnlGuardEnabled === true } : {}),
+        ...(body.profitClaimInr !== undefined ? { profitClaimInr: settings.profitClaimInr ?? 0 } : {}),
+        ...(body.lossClaimInr !== undefined ? { lossClaimInr: settings.lossClaimInr ?? 0 } : {}),
+      }
+      const protectionChanged =
+        prev.squareOffEnabled !== next.squareOffEnabled ||
+        prev.pnlGuardEnabled !== next.pnlGuardEnabled ||
+        (prev.profitClaimInr ?? 0) !== (next.profitClaimInr ?? 0) ||
+        (prev.lossClaimInr ?? 0) !== (next.lossClaimInr ?? 0)
+      if (protectionChanged) {
+        this.session.settings = next
+        this.session.claimWarning = null
+        this.recordIntervention('update_protection', `Protection updated: P&L Claim ${next.pnlGuardEnabled ? 'ON' : 'OFF'} (+₹${next.profitClaimInr ?? 0} / −₹${next.lossClaimInr ?? 0}), Square-off ${isSquareOffEnabled(next) ? `ON (${next.cutoff})` : 'OFF'}.`)
+        if (this.session.status === 'running' || (this.session.status === 'blocked' && hasExposure(this.session))) {
+          if (this.checkPnlClaim(this.session)) triggered = true
+        }
+      }
     }
-    this.onChange(); return structuredClone(settings)
+    this.onChange()
+    if (triggered) queueMicrotask(() => void this.pump())
+    return structuredClone(settings)
   }
   private connectionSnapshot(): BrokerConnection {
     if (this.broker.credentials && this.broker.credentials.expiresAt <= this.now()) return { phase: 'expired', message: 'Your mStock session has expired. Sign in again with a fresh OTP or authenticator code.', checkedAt: this.connection.checkedAt, nextRetryAt: null }
@@ -185,7 +235,7 @@ export class Controller {
   snapshot(csrf = ''): AppState {
     const credentials = this.broker.credentials
     const feedDiagnostics = (this.feed as { diagnostics?: { lastError?: string } }).diagnostics
-    return { csrf, persistence: this.persistence?.(), runtime: this.execution, strategyProfiles: { buy: this.strategySettings('buy'), sell: this.strategySettings('sell'), both: this.strategySettings('both') }, savedSettings: this.strategySettings(), serverTime: this.now(), busy: this.busy, broker: { linked: credentials ? { account: credentials.account, name: credentials.name, totpRenewal: credentials.authMethod === 'totp' } : null, verificationMethod: credentials?.authMethod ?? null, connection: this.connectionSnapshot(), connected: this.connected(),
+    return { csrf, persistence: this.persistence?.(), runtime: this.execution, strategyProfiles: { buy: this.strategySettings('buy'), sell: this.strategySettings('sell') }, savedSettings: this.strategySettings(), serverTime: this.now(), busy: this.busy, broker: { linked: credentials ? { account: credentials.account, name: credentials.name, totpRenewal: credentials.authMethod === 'totp' } : null, verificationMethod: credentials?.authMethod ?? null, connection: this.connectionSnapshot(), connected: this.connected(),
       account: this.connected() ? credentials!.account : null, name: this.connected() ? credentials!.name : null,
       expiresAt: credentials?.expiresAt ?? null, feed: this.feed.status, feedError: feedDiagnostics?.lastError || undefined, lastTickAt: this.feed.lastTickAt },
       session: this.session, marks: this.marks }
@@ -401,6 +451,7 @@ export class Controller {
     })
   }
   async start(mode: Mode, direction: StrategyDirection = 'buy'): Promise<void> {
+    if (direction !== 'buy' && direction !== 'sell') throw new Error('Choose the Buy or Sell strategy.')
     await this.exclusive(async () => {
       if (mode === 'live' && this.execution?.liveExecution === false) throw new Error(this.execution.reason)
       const now = this.now(), date = istDate(now)
@@ -500,7 +551,7 @@ export class Controller {
       leg.reentryReady = leg.firstSignalConsumed && !!past.length && signFor(sessionSettings) * (past.at(-1)!.close - (directionOf(sessionSettings) === 'sell' ? leg.lower : leg.upper)) < 0
     }
     if (session.mode === 'live') await this.requireNoExistingNifty()
-    session.legs = legs; session.atm = contracts[0].strike; session.expiry = contracts[0].expiry
+    session.legs = legs; session.atm = contracts[0].strike; session.expiry = contracts[0].expiry; session.spotReference = opening
     session.status = this.stopRequested ? 'stopping' : 'running'; this.save(); this.subscribe()
     this.note('Reference closes locked. Waiting for the next completed one-minute candle.')
   }
@@ -511,6 +562,16 @@ export class Controller {
   private fresh(side: Side, maxAge = 5000): Mark | null {
     const leg = this.session?.legs[side], mark = leg ? this.marks[leg.contract.token] : null
     return freshMark(mark, this.now(), maxAge) ? mark : null
+  }
+  private freshSpot(maxAge = 5000): Mark | null {
+    const mark = this.marks[INDEX_TOKEN]
+    return freshMark(mark, this.now(), maxAge) ? mark : null
+  }
+  private usesNiftyTarget(session: TradingSession | null): boolean {
+    if (!session) return false
+    const settings = settingsFor(session)
+    return (targetEnabled(settings, 1) && targetRule(settings, 1).kind === 'nifty_points')
+      || (targetEnabled(settings, 2) && targetRule(settings, 2).kind === 'nifty_points')
   }
   private async checkPositions(allowLagGrace = true): Promise<void> {
     if (!this.session || this.session.mode === 'paper') return
@@ -586,7 +647,7 @@ export class Controller {
     mark = this.fresh(side)
     const dir = directionOf(settingsFor(session))
     const intentDirection: 'buy' | 'sell' = buy
-      ? (directionOverride ?? (dir === 'both' ? (leg.pendingDirection ?? 'buy') : (dir === 'sell' ? 'sell' : 'buy')))
+      ? (directionOverride ?? (dir === 'sell' ? 'sell' : 'buy'))
       : (leg.position?.direction ?? (dir === 'sell' ? 'sell' : 'buy'))
     const transaction = buy
       ? (intentDirection === 'sell' ? 'SELL' : 'BUY')
@@ -741,6 +802,7 @@ export class Controller {
         }
       }
       if (oppositeLeg.position) throw new Error(`${opposite} already has an open position.`)
+      if (session.claimTriggered) throw new Error('P&L Claim closed today’s session.')
       if (this.now() >= istTime(session.date, effectiveCutoff(settingsFor(session)))) throw new Error(`Closed ${side}, but cannot enter ${opposite} after cutoff.`)
       await this.submit(opposite, 'MANUAL_ENTRY', input.direction === 'sell' ? 'sell' : 'buy')
       const detail = oppositeLeg.position
@@ -758,10 +820,11 @@ export class Controller {
     squareOffEnabled?: boolean
     strategy?: StrategyDirection
   }): Promise<StrategySettings> {
-    return this.exclusive(async () => {
+    let triggered = false
+    const saved = await this.exclusive(async () => {
       const targetDir: StrategyDirection = this.session
         ? directionOf(this.session.settings)
-        : (input.strategy === 'sell' || input.strategy === 'both' ? input.strategy : 'buy')
+        : (input.strategy === 'sell' ? 'sell' : 'buy')
       const savedBase = this.strategySettings(targetDir)
       const sessionBase = this.session ? settingsFor(this.session) : savedBase
       const patch = {
@@ -776,29 +839,37 @@ export class Controller {
         const mergedSession = validateSettings({ ...sessionBase, ...patch })
         this.session.settings = {
           ...sessionBase,
-          pnlGuardEnabled: mergedSession.pnlGuardEnabled,
-          profitClaimInr: mergedSession.profitClaimInr,
-          lossClaimInr: mergedSession.lossClaimInr,
-          stopLossPoints: mergedSession.stopLossPoints,
-          ...(mergedSession.squareOffEnabled !== undefined ? { squareOffEnabled: mergedSession.squareOffEnabled } : {}),
+          pnlGuardEnabled: mergedSession.pnlGuardEnabled ?? false,
+          profitClaimInr: mergedSession.profitClaimInr ?? 0,
+          lossClaimInr: mergedSession.lossClaimInr ?? 0,
+          stopLossPoints: mergedSession.stopLossPoints ?? 0,
+          squareOffEnabled: isSquareOffEnabled(mergedSession),
         }
         this.session.claimWarning = null
         this.recordIntervention('update_protection', `Protection updated for active session: P&L Claim ${mergedSession.pnlGuardEnabled ? 'ON' : 'OFF'} (+₹${mergedSession.profitClaimInr ?? 0} / −₹${mergedSession.lossClaimInr ?? 0}), SL ${mergedSession.stopLossPoints ?? 0} pts, Square-off ${isSquareOffEnabled(mergedSession) ? `ON (${mergedSession.cutoff})` : 'OFF'}.`)
         this.note('Today’s protection & P&L Claim settings updated without altering references or trade history.')
+        if (this.session.status === 'running' || (this.session.status === 'blocked' && hasExposure(this.session))) {
+          if (this.checkPnlClaim(this.session)) triggered = true
+        }
       }
-      const key = directionOf(mergedProfile) === 'sell' ? 'strategy:settings:sell' : directionOf(mergedProfile) === 'both' ? 'strategy:settings:both' : 'strategy:settings'
+      const key = directionOf(mergedProfile) === 'sell' ? 'strategy:settings:sell' : 'strategy:settings'
       this.store.put?.(key, mergedProfile)
       if (directionOf(mergedProfile) === 'sell') this.sellPreferences = mergedProfile
-      else if (directionOf(mergedProfile) === 'both') this.bothPreferences = mergedProfile
       else this.preferences = mergedProfile
       this.onChange()
       return structuredClone(mergedProfile)
     })
+    if (triggered) {
+      if (this.session?.mode === 'paper') await this.pump()
+      else queueMicrotask(() => void this.pump())
+    }
+    return saved
   }
   private checkPnlClaim(session: TradingSession | null): 'PROFIT_CLAIM' | 'LOSS_CLAIM' | null {
     if (!session) return null
     if (session.claimTriggered) return session.claimTriggered
-    const limits = pnlClaimLimits(settingsFor(session))
+    const settings = settingsFor(session)
+    const limits = pnlClaimLimits(settings)
     if (!limits.enabled) {
       if (session.claimWarning) { session.claimWarning = null; this.save() }
       return null
@@ -812,7 +883,8 @@ export class Controller {
       return null
     }
     if (session.claimWarning) session.claimWarning = null
-    const total = diag.total
+    const fees = Math.round(((settings.feePerOrderEstimate ?? 0) * session.trades.filter(t => t.mode === session.mode).length + Number.EPSILON) * 100) / 100
+    const total = Math.round((diag.total - fees + Number.EPSILON) * 100) / 100
     const hit: 'PROFIT_CLAIM' | 'LOSS_CLAIM' | null =
       limits.profitClaimInr > 0 && total >= limits.profitClaimInr
         ? 'PROFIT_CLAIM'
@@ -921,10 +993,14 @@ export class Controller {
           if (!hasExposure(session)) this.finishStopped(session)
           return
         }
-        // Targets act on fresh prices. Never infer an executable fill from a past candle high.
+        // Targets act on fresh prices (option premium or NIFTY spot for nifty_points rules). Never infer an executable fill from a past candle high.
+        const spotPrice = this.freshSpot()?.price ?? null
+        const spotRefClose = session.spotReference?.close ?? null
         for (const side of SIDES) {
           const leg = session.legs[side]!, mark = this.fresh(side)
-          const priceReason = mark ? priceExitSignal(leg, mark.price, settingsFor(session), this.now()) : null
+          const priceReason = mark
+            ? priceExitSignal(leg, mark.price, sessionSettings, this.now(), spotPrice, spotRefClose)
+            : (this.usesNiftyTarget(session) && spotPrice != null ? targetSignal(leg, 0, sessionSettings, this.now(), spotPrice, spotRefClose) : null)
           const reason = session.claimTriggered && leg.position ? session.claimTriggered : priceReason === 'STOP_LOSS' && (!leg.exitReason || ['TARGET_1', 'TARGET_2'].includes(leg.exitReason)) ? priceReason : leg.exitReason || priceReason
           if (reason) {
             leg.exitReason = reason; this.save(); await this.submit(side, reason)
@@ -970,8 +1046,16 @@ export class Controller {
     return this.pumpTask
   }
   private refreshQuotes(): void {
-    if (this.quotesInFlight || this.now() - this.lastQuotes < 1000) return
     const session = this.session
+    if (this.usesNiftyTarget(session) && !this.freshSpot() && !this.spotQuotesInFlight && this.broker.spotQuote) {
+      this.spotQuotesInFlight = true
+      void Promise.resolve().then(() => this.broker.spotQuote!()).then(mark => {
+        if (mark && this.session === session) this.feed.onMark(mark)
+      }).catch(() => { /* keep retrying cleanly on next cycle */ }).finally(() => {
+        this.spotQuotesInFlight = false
+      })
+    }
+    if (this.quotesInFlight || this.now() - this.lastQuotes < 1000) return
     const sides = SIDES.filter(side => session?.legs[side] && !this.fresh(side))
     if (!sides.length) return
     this.lastQuotes = this.now(); this.quotesInFlight = true
@@ -1067,11 +1151,9 @@ export class Controller {
             candle, evaluatedAt: this.now(), signal,
             explanation: signal === 'BREAKOUT'
               ? leg.entries > 0
-                ? directionOf(sessionSettings) === 'both'
-                  ? 'A post-exit reset was followed by a breakout.'
-                  : directionOf(sessionSettings) === 'sell'
-                    ? 'A post-exit close above the fixed lower breakout was followed by a later close below it.'
-                    : 'A post-exit close below the fixed breakout level was followed by a later close above it.'
+                ? directionOf(sessionSettings) === 'sell'
+                  ? 'A post-exit close above the fixed lower breakout was followed by a later close below it.'
+                  : 'A post-exit close below the fixed breakout level was followed by a later close above it.'
                 : 'Completed close reached the breakout level while flat.'
               : signal === 'UPPER_CLOSE'
                 ? 'Completed close rose above the upper exit while short.'
@@ -1084,11 +1166,9 @@ export class Controller {
                       : sessionSettings.maxEntriesPerLeg && leg.entries >= sessionSettings.maxEntriesPerLeg
                         ? 'Configured entry limit reached.'
                         : (leg.entries > 0 || leg.firstSignalConsumed) && !leg.reentryReady
-                          ? directionOf(sessionSettings) === 'both'
-                            ? 'Fresh-cross gate locked: waiting for a completed close inside the channel.'
-                            : directionOf(sessionSettings) === 'sell'
-                              ? 'Fresh-cross gate locked: waiting for a completed close above the original lower breakout, then a later close below it.'
-                              : 'Fresh-cross gate locked: waiting for a completed close below the original breakout level, then a later close above it.'
+                          ? directionOf(sessionSettings) === 'sell'
+                            ? 'Fresh-cross gate locked: waiting for a completed close above the original lower breakout, then a later close below it.'
+                            : 'Fresh-cross gate locked: waiting for a completed close below the original breakout level, then a later close above it.'
                           : this.now() - candle.end > 90_000
                             ? 'Candle too old for a new entry.'
                             : 'Completed close did not meet the entry rule.',

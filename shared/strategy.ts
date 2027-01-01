@@ -3,9 +3,9 @@ import { freshMark } from './market.ts'
 import type { StrategySettings } from './settings.ts'
 import { settingsFor } from './settings.ts'
 
-export type StrategyDirection = 'buy' | 'sell' | 'both'
+export type StrategyDirection = 'buy' | 'sell'
 export const directionOf = (settings?: Pick<StrategySettings, 'direction'> | null): StrategyDirection =>
-  settings?.direction === 'sell' ? 'sell' : settings?.direction === 'both' ? 'both' : 'buy'
+  settings?.direction === 'sell' ? 'sell' : 'buy'
 
 export const signFor = (settings?: Pick<StrategySettings, 'direction'> | null, positionDirection?: 'buy' | 'sell' | null) => {
   if (positionDirection) return positionDirection === 'sell' ? -1 : 1
@@ -18,7 +18,7 @@ export function positionPnl(position: Position, premium: number, settings?: Pick
 
 export const strategyName = (settings?: Pick<StrategySettings, 'direction'> | StrategyDirection | null) => {
   const dir = typeof settings === 'string' ? settings : directionOf(settings)
-  return dir === 'sell' ? '009 Breakout – Sell' : dir === 'both' ? '009 Breakout – Both (Buy & Sell)' : '009 Breakout – Buy'
+  return dir === 'sell' ? '009 Breakout – Sell' : '009 Breakout – Buy'
 }
 
 export const entryTransaction = (settings?: Pick<StrategySettings, 'direction'>, directionOverride?: 'buy' | 'sell') => {
@@ -38,10 +38,6 @@ export const entryLevel = (leg: { upper: number; lower: number }, settings?: Pic
   directionOf(settings) === 'sell' ? leg.lower : leg.upper
 
 export const isBeyondEntry = (price: number, leg: { upper: number; lower: number }, settings?: Pick<StrategySettings, 'direction'>, inclusive = false) => {
-  const dir = directionOf(settings)
-  if (dir === 'both') {
-    return inclusive ? (price >= leg.upper || price <= leg.lower) : (price > leg.upper || price < leg.lower)
-  }
   const movement = signFor(settings) * (price - entryLevel(leg, settings))
   return inclusive ? movement >= 0 : movement > 0
 }

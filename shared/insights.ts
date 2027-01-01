@@ -67,7 +67,7 @@ export interface InsightsReport {
     cePnl: number
     pePnl: number
   }
-  byStrategy?: Record<'buy' | 'sell' | 'both', StrategyBreakdownStats>
+  byStrategy?: Record<'buy' | 'sell', StrategyBreakdownStats>
   dailySuggestions: SuggestionItem[]
   historySuggestions: SuggestionItem[]
   recentMemory: MemoryDayEntry[]
